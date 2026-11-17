@@ -23,6 +23,7 @@ class SafetyStatus:
     can_sync_config: bool = True
     can_publish: bool = True
     can_engagement: bool = True
+    can_apply_retro: bool = True
 
 
 def _hourly_remaining_ratio(budget_summary: Mapping[str, Any] | None) -> float | None:
@@ -123,6 +124,8 @@ class SafetyGovernor:
                 f"consecutive_errors={errs}>={self.max_consecutive_errors}"
             )
 
+        # Retro apply follows config-sync risk: CB / followers shock freeze both.
+        can_apply_retro = can_sync
         return SafetyStatus(
             ok=not reasons,
             reasons=reasons,
@@ -130,4 +133,5 @@ class SafetyGovernor:
             can_sync_config=can_sync,
             can_publish=can_publish,
             can_engagement=can_engagement,
+            can_apply_retro=can_apply_retro,
         )

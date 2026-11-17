@@ -181,14 +181,14 @@ class TestOpenRouterUsesRetryPolicy(unittest.TestCase):
         ai = OpenRouterAI(api_key="test-key-retry002", retry_policy=policy)
         calls = {"n": 0}
 
-        async def once(_payload):
+        async def once(_payload, _meter):
             calls["n"] += 1
             if calls["n"] < 2:
                 raise RuntimeError("HTTP 503 upstream")
             return "hello"
 
         with mock.patch.object(ai, "_chat_completion_once", side_effect=once):
-            result = _run(ai._chat_completion({"model": "x"}))
+            result = _run(ai._chat_completion({"model": "x"}, mock.Mock()))
         self.assertEqual(result, "hello")
         self.assertEqual(calls["n"], 2)
 
@@ -197,12 +197,12 @@ class TestOpenRouterUsesRetryPolicy(unittest.TestCase):
         ai = OpenRouterAI(api_key="test-key-retry002", retry_policy=policy)
         calls = {"n": 0}
 
-        async def once(_payload):
+        async def once(_payload, _meter):
             calls["n"] += 1
             raise RuntimeError("HTTP 422: unprocessable")
 
         with mock.patch.object(ai, "_chat_completion_once", side_effect=once):
-            result = _run(ai._chat_completion({"model": "x"}))
+            result = _run(ai._chat_completion({"model": "x"}, mock.Mock()))
         self.assertIsNone(result)
         self.assertEqual(calls["n"], 1)
 

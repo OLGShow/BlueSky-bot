@@ -29,6 +29,8 @@ from typing import (
     runtime_checkable,
 )
 
+from engagement_stance import allows_engagement, stance_from_bot_config
+
 logger = logging.getLogger(__name__)
 
 
@@ -131,6 +133,7 @@ class SmartEngagementConfig:
     fallback_min_posts: int = 30
     max_interactions: int = 5
     compliant_no_comments: bool = True
+    raw_bot_config: Optional[Mapping[str, Any]] = None
 
     @classmethod
     def from_bot_config(
@@ -166,6 +169,7 @@ class SmartEngagementConfig:
             ),
             max_interactions=max_interactions,
             compliant_no_comments=compliant_no_comments,
+            raw_bot_config=config,
         )
 
 
@@ -299,6 +303,18 @@ class SmartEngagementOrchestrator:
                 )
 
                 if effective < cfg.like_threshold:
+                    continue
+
+                stance_cfg = stance_from_bot_config(cfg.raw_bot_config or {})
+                stance_ok, stance_reason = allows_engagement(text, stance_cfg)
+                if not stance_ok:
+                    logger.info(
+                        "🛡️ Stance block like/repost @%s: %s | %s%s",
+                        author_handle,
+                        stance_reason,
+                        text[:80],
+                        "..." if len(text) > 80 else "",
+                    )
                     continue
 
                 high_relevance_posts += 1

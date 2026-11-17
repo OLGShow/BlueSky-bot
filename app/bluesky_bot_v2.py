@@ -54,6 +54,7 @@ from bluesky_rich_posts import BlueskyRichPostCreator, PostFactory, ImageData, L
 # AI adapters: OpenRouter (preferred) or Pollinations (legacy)
 from pollinations_adapter import PollinationsAI
 from openrouter_adapter import OpenRouterAI
+from background_tasks import attach_logged_task
 from prompt_fence import IMAGE_PROMPT_SYSTEM, UNTRUSTED_DATA_RULE, build_image_prompt, fence_untrusted
 
 # Импорт улучшений AI
@@ -617,6 +618,8 @@ class AutonomousBlueskyBotV2:
         
         # Загрузка внешней конфигурации
         self.config = self.load_external_config()
+        if isinstance(self.pollinations_ai, OpenRouterAI):
+            self.pollinations_ai.configure_spend(self.config)
 
         # Порог качества публикации из конфига (по умолчанию прежнее значение 0.7)
         quality_cfg = self.config.get('quality_gate_settings', {})
@@ -1769,16 +1772,18 @@ class AutonomousBlueskyBotV2:
     
     async def create_scheduled_post(self) -> None:
         """Thin delegate → :class:`ScheduledPostPublisher` (publish extract slice A)."""
+        _sg = self._safety_status()
+        if not _sg.can_publish:
+            logger.info(
+                "🛡️ SafetyGovernor: publish blocked — %s",
+                ", ".join(_sg.reasons) or "unknown",
+            )
+            return
         await self.publish_orchestrator.run()
 
     def _spawn_background(self, coro) -> None:
-        """Register a background task; auto-discard on completion."""
-        if len(self._background_tasks) >= 50:
-            logger.warning("Background task limit (50) reached — skipping new task")
-            return
-        task = asyncio.create_task(coro)
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+        """Register a background task; log task.exception() on failure."""
+        attach_logged_task(self._background_tasks, coro)
 
     def _weighted_choice(self, strategies: List[Tuple]):
         """Взвешенный выбор стратегии создания поста.
@@ -2048,8 +2053,8 @@ class AutonomousBlueskyBotV2:
                 response = await self.ai_client.chat.completions.create(
                     model="gpt-3.5-turbo",
                     messages=[
-                        {"role": "system", "content": "You are a friendly social media user. Write short positive comments in English with emojis. Max 80 characters."},
-                        {"role": "user", "content": f"Comment on this post: {post_text[:200]}"}
+                        {"role": "system", "content": "You are a friendly social media user. Write short positive comments in English with emojis. Max 80 characters. " + UNTRUSTED_DATA_RULE},
+                        {"role": "user", "content": "Comment on this post:\n" + fence_untrusted(post_text, limit=200)}
                     ],
                     max_tokens=50,
                     temperature=0.8
@@ -2329,6 +2334,19 @@ class AutonomousBlueskyBotV2:
                 # Log activity budget status
                 budget_info = self.activity_budget.summary()
                 logger.info(f"💰 Budget: hourly {budget_info['hourly']}, daily {budget_info['daily']}")
+                ai_spend = self.pollinations_ai.get_statistics()
+                if ai_spend.get("spend_cap_usd") is not None:
+                    logger.info(
+                        "💵 OpenRouter: $%.4f / $%.2f in %s (blocked %s)",
+                        ai_spend.get("spend_usd_month") or 0.0,
+                        ai_spend["spend_cap_usd"],
+                        ai_spend.get("spend_month") or "",
+                        ai_spend.get("spend_blocked", 0),
+                    )
+                    if ai_spend.get("spend_fail_closed"):
+                        logger.error(
+                            "OpenRouter spend ledger unreadable — paid generation blocked"
+                        )
 
                 # Логируем статистику Pollinations.AI
                 ai_stats = self.pollinations_ai.get_statistics()
@@ -2752,14 +2770,29 @@ class AutonomousBlueskyBotV2:
     async def maybe_run_llm_retro(self) -> None:
         """Weekly LLM reflection: propose/apply allowlisted learning_parameters tweaks."""
         retro = getattr(self, "llm_retro", None)
+        orch = getattr(self, "learning", None)
         if not retro or not getattr(self, "_llm_retro_enabled", False):
             return
         interval = int(getattr(self, "_llm_retro_interval_days", 7) or 7)
         if not retro.should_run(interval_days=interval):
             return
 
+        # Close the loop on prior hypotheses before proposing a new patch.
+        if orch is not None:
+            try:
+                reviewed = orch.review_due_hypotheses(config=self.config)
+                if reviewed:
+                    logger.info(
+                        "🧠 Hypothesis reviews: %s",
+                        [(r.get("id"), r.get("outcome"), r.get("rolled_back")) for r in reviewed],
+                    )
+            except Exception as exc:
+                logger.warning("hypothesis review failed: %s", exc)
+
+        _sg = self._safety_status()
         report: dict = {}
         decisions: list = []
+        snapshot: dict = {}
         try:
             pl = getattr(self, "policy_learner", None)
             if pl is not None:
@@ -2767,6 +2800,8 @@ class AutonomousBlueskyBotV2:
             log = getattr(self, "decision_log", None)
             if log is not None:
                 decisions = log.recent(50)
+            if orch is not None:
+                snapshot = orch.build_weekly_snapshot(safety=_sg)
         except Exception as exc:
             logger.warning("llm_retro gather context failed: %s", exc)
 
@@ -2800,20 +2835,33 @@ class AutonomousBlueskyBotV2:
         patch: dict = {}
         raw_for_report: Any = None
         try:
-            patch = await retro.propose(_generate_json, report, decisions)
+            patch = await retro.propose(
+                _generate_json, report, decisions, weekly_snapshot=snapshot
+            )
             raw_for_report = patch
         except Exception as exc:
             logger.warning("llm_retro propose failed: %s", exc)
             patch = {}
 
         applied = False
-        if patch and not retro.dry_run:
+        skip_reason: Optional[str] = None
+        hypothesis_id: Optional[str] = None
+        lp_before = dict(self.config.get("learning_parameters") or {})
+
+        if patch and retro.dry_run:
+            skip_reason = "dry_run"
+        elif patch and not _sg.can_sync_config:
+            skip_reason = "safety_can_sync_config=false:" + ",".join(_sg.reasons)
+        elif patch and not _sg.can_apply_retro:
+            skip_reason = "safety_can_apply_retro=false:" + ",".join(_sg.reasons)
+        elif patch and not retro.dry_run:
             config_path = getattr(self, "_config_path", None) or "bot_config.json"
             try:
                 applied = bool(retro.apply_patch(config_path, patch))
             except Exception as exc:
                 logger.warning("llm_retro apply_patch failed: %s", exc)
                 applied = False
+                skip_reason = f"apply_failed:{exc}"
             if applied:
                 lp = self.config.setdefault("learning_parameters", {})
                 if not isinstance(lp, dict):
@@ -2821,20 +2869,77 @@ class AutonomousBlueskyBotV2:
                     self.config["learning_parameters"] = lp
                 for key, value in patch.items():
                     lp[key] = value
-                    if hasattr(self, "policy_learner") and isinstance(
-                        getattr(self.policy_learner, "params", None), dict
-                    ):
-                        self.policy_learner.params[key] = value
+                if orch is not None:
+                    orch.hot_reload_learning_params(patch)
+
+        if patch and orch is not None:
+            try:
+                guard_metrics = (snapshot.get("learning_guard") or {}).get("metrics") or {}
+                hyp = orch.hypothesis_ledger.record(
+                    patch,
+                    before={k: lp_before.get(k) for k in patch.keys()},
+                    baseline_metrics=guard_metrics,
+                    applied=applied,
+                    source="retro",
+                )
+                hypothesis_id = hyp.get("id")
+            except Exception as exc:
+                logger.warning("hypothesis record failed: %s", exc)
+
+        try:
+            if orch is not None and getattr(orch, "decision_log", None):
+                orch.decision_log.log(
+                    domain="retro",
+                    action="weekly_propose",
+                    arm=hypothesis_id or "",
+                    reason=skip_reason or ("applied" if applied else "proposed"),
+                    context={
+                        "patch": patch,
+                        "applied": applied,
+                        "dry_run": retro.dry_run,
+                        "skip_reason": skip_reason,
+                    },
+                )
+        except Exception as exc:
+            logger.debug("retro decision_log failed: %s", exc)
 
         report_path = retro.write_suggestion_report(
-            patch, raw=raw_for_report, applied=applied
+            patch,
+            raw=raw_for_report,
+            applied=applied,
+            skip_reason=skip_reason,
+            hypothesis_id=hypothesis_id,
         )
         retro.mark_ran()
+
+        if orch is not None:
+            try:
+                snap = orch.build_weekly_snapshot(
+                    safety=_sg,
+                    retro={
+                        "patch": patch,
+                        "applied": applied,
+                        "dry_run": retro.dry_run,
+                        "skip_reason": skip_reason,
+                        "hypothesis_id": hypothesis_id,
+                        "report_path": report_path,
+                    },
+                )
+                paths = orch.write_weekly_public_report(snap)
+                logger.info(
+                    "🧠 Learning weekly report: %s / %s",
+                    paths.get("json"),
+                    paths.get("markdown"),
+                )
+            except Exception as exc:
+                logger.warning("weekly public report failed: %s", exc)
+
         logger.info(
-            "🧠 LLM retro: patch_keys=%s applied=%s dry_run=%s report=%s",
+            "🧠 LLM retro: patch_keys=%s applied=%s dry_run=%s skip=%s report=%s",
             sorted(patch.keys()) if patch else [],
             applied,
             retro.dry_run,
+            skip_reason,
             report_path,
         )
 

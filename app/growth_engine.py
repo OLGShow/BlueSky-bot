@@ -210,9 +210,22 @@ class RepostPolicyFilter:
         self.max_conflict_words = rpf.get('max_conflict_words', 2)
         self.author_cooldown = rpf.get('author_cooldown_posts', 3)
         self.max_age_hours = rpf.get('max_age_hours', 24)
+        self._bot_config = config
 
     def check(self, text: str, author_did: str, post_created: Optional[datetime],
               recent_repost_authors: List[str]) -> Tuple[bool, str]:
+        # Stance: never repost anti-Russia framing (support-Russia policy)
+        try:
+            from engagement_stance import allows_engagement, stance_from_bot_config
+
+            ok, reason = allows_engagement(
+                text, stance_from_bot_config(self._bot_config or {})
+            )
+            if not ok:
+                return False, reason
+        except Exception as e:
+            logger.warning("engagement_stance check failed: %s", e)
+
         text_lower = text.lower()
         conflict_hits = sum(1 for w in CONFLICT_WORDS if w in text_lower)
         if conflict_hits >= self.max_conflict_words:

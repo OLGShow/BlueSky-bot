@@ -116,8 +116,8 @@ class ScheduledPostPublisher:
                     logger.info(
                         f"📡 Trend Radar: тема дня = {trend_topic} (из {len(trend_texts)} текстов)"
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Trend Radar topic_of_day failed: %s", exc)
 
             # Thompson pick → record → resolve (PLRN-005)
             recent_keys = recent_strategy_keys_24h(successful_posts)

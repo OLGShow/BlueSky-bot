@@ -13,6 +13,7 @@ from typing import Optional, Dict, Any, List
 import time
 
 from http_identity import get_user_agent
+from prompt_fence import bind_untrusted, with_untrusted_rule
 from resilience_service import RetryPolicy
 
 logger = logging.getLogger(__name__)
@@ -335,19 +336,20 @@ class PollinationsAI:
         """
         if self.language == 'en':
             style_prompts = {
-                'supportive': f"Write a short supportive comment for this post (max 80 characters): {post_text[:200]}",
-                'question': f"Ask a smart follow-up question about this post (max 80 characters): {post_text[:200]}",
-                'addition': f"Add useful information to complement this post (max 80 characters): {post_text[:200]}"
+                'supportive': "Write a short supportive comment for this post (max 80 characters).",
+                'question': "Ask a smart follow-up question about this post (max 80 characters).",
+                'addition': "Add useful information to complement this post (max 80 characters).",
             }
         else:  # Russian
             style_prompts = {
-                'supportive': f"Напиши короткий поддерживающий комментарий к посту (максимум 80 символов): {post_text[:200]}",
-                'question': f"Задай умный уточняющий вопрос к посту (максимум 80 символов): {post_text[:200]}",
-                'addition': f"Дополни мысль из поста полезной информацией (максимум 80 символов): {post_text[:200]}"
+                'supportive': "Напиши короткий поддерживающий комментарий к посту (максимум 80 символов).",
+                'question': "Задай умный уточняющий вопрос к посту (максимум 80 символов).",
+                'addition': "Дополни мысль из поста полезной информацией (максимум 80 символов).",
             }
-        
-        prompt = style_prompts.get(comment_style, style_prompts['supportive'])
-        system = self._get_system_prompt('comment')
+
+        instruction = style_prompts.get(comment_style, style_prompts['supportive'])
+        prompt = bind_untrusted(instruction, post_text, limit=200)
+        system = with_untrusted_rule(self._get_system_prompt('comment'))
         
         return await self.generate_content(
             prompt=prompt,

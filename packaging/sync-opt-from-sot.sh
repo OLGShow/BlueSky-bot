@@ -77,6 +77,12 @@ PYFILES=(
     trends.py
     trends_engagement.py
     url_safety.py
+    background_tasks.py
+    llm_spend_cap.py
+    prompt_fence.py
+    learning_guard.py
+    learning_hypotheses.py
+    learning_public_report.py
     verify_bot.py
 )
 

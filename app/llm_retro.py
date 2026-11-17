@@ -166,12 +166,24 @@ class LlmRetro:
         self,
         learner_report: dict,
         recent_decisions: list[dict],
+        weekly_snapshot: Optional[dict] = None,
     ) -> str:
         allow = sorted(ALLOWLIST_KEYS)
         bounds_lines = "\n".join(
             f"  - {k}: [{BOUNDS[k][0]}, {BOUNDS[k][1]}]" for k in allow
         )
-        report_json = json.dumps(learner_report or {}, ensure_ascii=False, default=str)
+        # Prefer rich weekly snapshot (strategy+format+engagement+guard).
+        if isinstance(weekly_snapshot, dict) and weekly_snapshot:
+            context = {
+                "strategy": weekly_snapshot.get("strategy") or learner_report,
+                "format": weekly_snapshot.get("format") or {},
+                "engagement": weekly_snapshot.get("engagement") or {},
+                "learning_guard": weekly_snapshot.get("learning_guard") or {},
+                "safety": weekly_snapshot.get("safety") or {},
+            }
+        else:
+            context = {"strategy": learner_report or {}}
+        report_json = json.dumps(context, ensure_ascii=False, default=str)
         # Cap decision payload size for the prompt
         decisions = list(recent_decisions or [])[-50:]
         decisions_json = json.dumps(decisions, ensure_ascii=False, default=str)
@@ -186,10 +198,12 @@ class LlmRetro:
             "- Prefer tiny adjustments (do not jump to extremes).\n"
             "- Keep credit_weight_6h + credit_weight_24h roughly summing near 1.0 "
             "if you change either.\n"
+            "- Consider format and engagement bandit health, not only strategy.\n"
+            "- If learning_guard or safety blocks apply, prefer empty patch.\n"
             "- If data is insufficient or performance looks healthy, return "
             '{"learning_parameters": {}}.\n'
             "- JSON only. No markdown fences.\n\n"
-            f"Learner report:\n{report_json}\n\n"
+            f"Weekly learning snapshot:\n{report_json}\n\n"
             f"Recent decisions (up to 50):\n{decisions_json}\n"
         )
 
@@ -258,6 +272,8 @@ class LlmRetro:
         raw: Any = None,
         applied: bool = False,
         now: Optional[datetime] = None,
+        skip_reason: Optional[str] = None,
+        hypothesis_id: Optional[str] = None,
     ) -> str:
         """Write ``reports/retro_YYYY-MM-DD.json``; return path written."""
         now_utc = _utc_now(now)
@@ -271,6 +287,8 @@ class LlmRetro:
             "raw": raw,
             "applied": bool(applied),
             "dry_run": self.dry_run,
+            "skip_reason": skip_reason,
+            "hypothesis_id": hypothesis_id,
         }
         try:
             if AtomicConfigWriter is not None:
@@ -287,9 +305,12 @@ class LlmRetro:
         generate_json_fn: GenerateJsonFn,
         report: dict,
         decisions: list[dict],
+        weekly_snapshot: Optional[dict] = None,
     ) -> dict:
         """Build prompt → LLM JSON → validated patch. Empty on failure."""
-        prompt = self.build_prompt(report, decisions)
+        prompt = self.build_prompt(
+            report, decisions, weekly_snapshot=weekly_snapshot
+        )
         try:
             llm_json = await generate_json_fn(prompt)
         except Exception as exc:

@@ -48,6 +48,12 @@ def _minimal_config(tmp_path: Path) -> dict:
             "report_dir": str(tmp_path / "reports"),
             "dry_run": True,
         },
+        "learning_guard": {
+            "enabled": True,
+            "state_path": str(tmp_path / "learning_guard_state.json"),
+            "min_credit_mass": 0,
+            "baseline_min_samples": 100,
+        },
     }
 
 

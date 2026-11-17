@@ -24,6 +24,7 @@ from typing import (
     runtime_checkable,
 )
 
+from engagement_stance import allows_engagement, stance_from_bot_config
 from trends import BlueSkyTrendingTracker, TrendItem, TrendsConfig
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ class TrendsEngagementPorts:
 class TrendsEngagementConfig:
     like_threshold: float = 0.32
     max_likes: int = 3
+    raw_bot_config: Optional[Mapping[str, Any]] = None
 
     @classmethod
     def from_bot_config(
@@ -83,6 +85,7 @@ class TrendsEngagementConfig:
         return cls(
             like_threshold=float(rel.get("like_threshold", 0.32)),
             max_likes=max(0, int(max_likes)),
+            raw_bot_config=config,
         )
 
 
@@ -170,6 +173,18 @@ class TrendsEngagementOrchestrator:
                 if likes >= cfg.max_likes:
                     break
                 if score < cfg.like_threshold:
+                    continue
+                stance_ok, stance_reason = allows_engagement(
+                    str(text),
+                    stance_from_bot_config(cfg.raw_bot_config or {}),
+                )
+                if not stance_ok:
+                    logger.info(
+                        "🛡️ Stance block trends like on %r: %s | %s",
+                        trend.label,
+                        stance_reason,
+                        str(text)[:80],
+                    )
                     continue
                 uri = _post_attr(wrapper, "uri")
                 cid = _post_attr(wrapper, "cid")

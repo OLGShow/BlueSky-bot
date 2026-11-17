@@ -122,8 +122,12 @@ def calculate_entry_priority(entry_data: Mapping[str, Any], source_url: str) -> 
                 score += 0.1
             elif age_hours < 168:
                 score += 0.05
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "RSS published-date parse skipped (%r): %s",
+                entry_data.get("published"),
+                exc,
+            )
 
     fetch_time = entry_data.get("fetch_time", 1)
     if fetch_time > 3:
@@ -278,15 +282,23 @@ class RssContentFetcher:
                             entries=len(source_entries),
                             duplicates=entries_per_source - len(source_entries),
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning(
+                            "RSS record_fetch(success) failed for %s: %s",
+                            feed_url[:80],
+                            exc,
+                        )
                 else:
                     try:
                         ports.record_fetch(
                             feed_url, success=False, latency=fetch_time
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning(
+                            "RSS record_fetch(empty) failed for %s: %s",
+                            feed_url[:80],
+                            exc,
+                        )
 
                 await ports.sleep(0.3)
 
@@ -297,16 +309,24 @@ class RssContentFetcher:
                     ports.record_fetch(
                         feed_url, success=False, latency=float(timeout)
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "RSS record_fetch(timeout) failed for %s: %s",
+                        feed_url[:80],
+                        exc,
+                    )
                 continue
             except Exception as e:
                 source_name = feed_url.split("//")[-1].split("/")[0]
                 logger.warning("❌ %s: %s...", source_name, str(e)[:80])
                 try:
                     ports.record_fetch(feed_url, success=False, latency=0.0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "RSS record_fetch(error) failed for %s: %s",
+                        feed_url[:80],
+                        exc,
+                    )
                 continue
 
         unique_entries = deduplicate_rss_entries(all_entries)

@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 import aiohttp
 
 from http_identity import get_user_agent
+from llm_spend_cap import MonthlySpendCap, UsageMeter
+from prompt_fence import bind_untrusted, with_untrusted_rule
 from resilience_service import RetryPolicy
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,7 @@ class OpenRouterAI:
         http_session: Optional[aiohttp.ClientSession] = None,
         retry_policy: Optional[RetryPolicy] = None,
         bot_config: Optional[Dict[str, Any]] = None,
+        spend_cap: Optional[MonthlySpendCap] = None,
     ):
         self.api_key = (api_key or os.getenv("OPENROUTER_API_KEY") or "").strip()
         if not self.api_key:
@@ -75,6 +78,11 @@ class OpenRouterAI:
             self.set_http_session(http_session)
         # Outbound retries via injected RetryPolicy (RETRY-002); default if standalone.
         self._retry_policy: RetryPolicy = retry_policy or RetryPolicy(max_retries=3, retry_budget=10)
+        spend_cfg = (bot_config or {}).get("openrouter_spend") if bot_config else None
+        self.spend_cap: MonthlySpendCap = spend_cap or MonthlySpendCap.from_mapping(
+            spend_cfg if isinstance(spend_cfg, dict) else None
+        )
+        self._spend_block_logged = False
 
         self.stats = {
             "requests_made": 0,
@@ -83,6 +91,8 @@ class OpenRouterAI:
             "models_used": {},
             "images_generated": 0,
             "image_cost_usd": 0.0,
+            "text_cost_usd": 0.0,
+            "spend_blocked": 0,
         }
 
         logger.info(
@@ -123,6 +133,42 @@ class OpenRouterAI:
     def set_retry_policy(self, policy: Optional[RetryPolicy]) -> None:
         """Inject outbound RetryPolicy from composition root (RETRY-002)."""
         self._retry_policy = policy or RetryPolicy(max_retries=3, retry_budget=10)
+
+    def configure_spend(self, bot_config: Optional[Dict[str, Any]]) -> None:
+        """Apply ``openrouter_spend`` after bot_config.json is loaded."""
+        self._bot_config = bot_config or self._bot_config
+        raw = (bot_config or {}).get("openrouter_spend") if bot_config else None
+        self.spend_cap = MonthlySpendCap.from_mapping(raw if isinstance(raw, dict) else None)
+        self._spend_block_logged = False
+        summary = self.spend_cap.summary()
+        logger.info(
+            "OpenRouter spend cap $%.2f/month (spent $%.4f, state=%s, fail_closed=%s)",
+            summary["cap_usd"],
+            summary["spent_usd"],
+            self.spend_cap.path,
+            summary["fail_closed"],
+        )
+
+    def _log_spend_blocked(self, kind: str) -> None:
+        summary = self.spend_cap.summary()
+        msg = (
+            "OpenRouter monthly spend cap reached ($%.4f + inflight $%.4f / $%.2f, %s)"
+            " — blocking %s"
+            % (
+                summary["spent_usd"],
+                summary["inflight_usd"],
+                summary["cap_usd"],
+                summary["month"],
+                kind,
+            )
+        )
+        if summary.get("fail_closed"):
+            msg = "OpenRouter spend ledger fail-closed — blocking " + kind
+        if not self._spend_block_logged:
+            self._spend_block_logged = True
+            logger.error(msg)
+        else:
+            logger.warning(msg)
 
     async def get_session(self) -> aiohttp.ClientSession:
         if not self._owns_session:
@@ -240,7 +286,6 @@ class OpenRouterAI:
         json_output: bool = False,
         seed: Optional[int] = None,
     ) -> str:
-        self.stats["requests_made"] += 1
         model_key = model_key or self.default_model_key
         model_name = self._get_model_name(model_key)
 
@@ -267,9 +312,16 @@ class OpenRouterAI:
         if seed is not None:
             payload["seed"] = seed
 
+        meter = self.spend_cap.begin("text")
+        if meter is None:
+            self.stats["spend_blocked"] += 1
+            self._log_spend_blocked("text")
+            return self._generate_fallback_content(prompt)
+
+        self.stats["requests_made"] += 1
         try:
             logger.debug("OpenRouter request: model=%s json=%s", model_name, json_output)
-            text = await self._chat_completion(payload)
+            text = await self._chat_completion(payload, meter)
             if not text:
                 raise RuntimeError("Empty response from OpenRouter")
 
@@ -281,14 +333,20 @@ class OpenRouterAI:
             self.stats["failed_requests"] += 1
             logger.warning("OpenRouter error: %s", e)
             return self._generate_fallback_content(prompt)
+        finally:
+            self.stats["text_cost_usd"] += self.spend_cap.settle(meter)
 
-    async def _chat_completion_once(self, payload: Dict[str, Any]) -> Optional[str]:
+    async def _chat_completion_once(
+        self, payload: Dict[str, Any], meter: UsageMeter
+    ) -> Optional[str]:
         """Single OpenRouter chat POST; raises on retryable / client HTTP errors."""
         session = await self.get_session()
         try:
             async with session.post(
                 self.BASE_URL, json=payload, headers=self._auth_headers()
             ) as response:
+                if 200 <= response.status < 300:
+                    meter.note_billed()
                 body = await response.text()
                 if response.status == 429:
                     raise RuntimeError(f"HTTP 429 rate limit: {body[:200]}")
@@ -298,6 +356,10 @@ class OpenRouterAI:
                     raise RuntimeError(f"HTTP {response.status}: {body[:200]}")
 
                 data = await response.json(content_type=None)
+                if not isinstance(data, dict):
+                    logger.warning("OpenRouter chat payload is not an object")
+                    return None
+                meter.note_usage(data.get("usage"))
                 choices = data.get("choices") or []
                 if not choices:
                     logger.warning("OpenRouter empty choices: %s", body[:300])
@@ -316,10 +378,14 @@ class OpenRouterAI:
         except asyncio.TimeoutError as e:
             raise TimeoutError("OpenRouter chat timed out") from e
 
-    async def _chat_completion(self, payload: Dict[str, Any]) -> Optional[str]:
+    async def _chat_completion(
+        self, payload: Dict[str, Any], meter: UsageMeter
+    ) -> Optional[str]:
         """Chat completion with RetryPolicy (no ad-hoc sleep loops)."""
         try:
-            return await self._retry_policy.execute(self._chat_completion_once, payload)
+            return await self._retry_policy.execute(
+                self._chat_completion_once, payload, meter
+            )
         except Exception as e:
             logger.warning("OpenRouter chat exhausted / failed: %s", e)
             return None
@@ -327,21 +393,22 @@ class OpenRouterAI:
     async def generate_comment(self, post_text: str, comment_style: str = "supportive") -> str:
         if self.language == "ru":
             style_prompts = {
-                "supportive": f"Напиши короткий поддерживающий комментарий к посту (макс. 80 символов): {post_text[:200]}",
-                "question": f"Задай умный уточняющий вопрос к посту (макс. 80 символов): {post_text[:200]}",
-                "addition": f"Дополни мысль из поста полезной информацией (макс. 80 символов): {post_text[:200]}",
+                "supportive": "Напиши короткий поддерживающий комментарий к посту (макс. 80 символов).",
+                "question": "Задай умный уточняющий вопрос к посту (макс. 80 символов).",
+                "addition": "Дополни мысль из поста полезной информацией (макс. 80 символов).",
             }
         else:
             style_prompts = {
-                "supportive": f"Write a short supportive comment for this post (max 80 characters): {post_text[:200]}",
-                "question": f"Ask a smart follow-up question about this post (max 80 characters): {post_text[:200]}",
-                "addition": f"Add useful information to complement this post (max 80 characters): {post_text[:200]}",
+                "supportive": "Write a short supportive comment for this post (max 80 characters).",
+                "question": "Ask a smart follow-up question about this post (max 80 characters).",
+                "addition": "Add useful information to complement this post (max 80 characters).",
             }
-        prompt = style_prompts.get(comment_style, style_prompts["supportive"])
+        instruction = style_prompts.get(comment_style, style_prompts["supportive"])
+        prompt = bind_untrusted(instruction, post_text, limit=200)
         return await self.generate_content(
             prompt=prompt,
             model_key="fast",
-            system_role=self._get_system_prompt("comment"),
+            system_role=with_untrusted_rule(self._get_system_prompt("comment")),
         )
 
     async def generate_post_content(self, topic: str, post_type: str = "general") -> str:
@@ -383,7 +450,6 @@ class OpenRouterAI:
         seed: Optional[int] = None,
     ) -> Optional[bytes]:
         """Generate image bytes via OpenRouter Image API (POST /api/v1/images)."""
-        self.stats["requests_made"] += 1
         # Ignore legacy Pollinations model names like "dall-e-3"
         image_model = self.image_model_id
         if model and "/" in model and not model.startswith("dall"):
@@ -403,39 +469,49 @@ class OpenRouterAI:
         if "flux" in image_model or "riverflow" in image_model:
             payload["output_format"] = "jpeg"
 
+        meter = self.spend_cap.begin("image")
+        if meter is None:
+            self.stats["spend_blocked"] += 1
+            self._log_spend_blocked("image")
+            return None
+
+        self.stats["requests_made"] += 1
         try:
             logger.debug("OpenRouter image: model=%s prompt=%s...", image_model, prompt[:60])
-            image_bytes, cost = await self._generate_image(payload)
+            image_bytes = await self._generate_image(payload, meter)
             if not image_bytes:
                 raise RuntimeError("Empty image payload from OpenRouter")
 
             self.stats["successful_requests"] += 1
             self.stats["images_generated"] += 1
-            if cost is not None:
-                self.stats["image_cost_usd"] += float(cost)
             key = f"image_{image_model}"
             self.stats["models_used"][key] = self.stats["models_used"].get(key, 0) + 1
+            charged = meter.charge_usd() if meter.billed_calls else None
             logger.info(
                 "OpenRouter image OK (%s bytes, model=%s, cost=$%s)",
                 len(image_bytes),
                 image_model,
-                f"{cost:.4f}" if cost is not None else "?",
+                f"{charged:.4f}" if charged is not None else "?",
             )
             return image_bytes
         except Exception as e:
             self.stats["failed_requests"] += 1
             logger.warning("OpenRouter image error: %s", e)
             return None
+        finally:
+            self.stats["image_cost_usd"] += self.spend_cap.settle(meter)
 
     async def _generate_image_once(
-        self, payload: Dict[str, Any]
-    ) -> tuple[Optional[bytes], Optional[float]]:
+        self, payload: Dict[str, Any], meter: UsageMeter
+    ) -> Optional[bytes]:
         """Single OpenRouter image POST; raises on retryable / client HTTP errors."""
         session = await self.get_session()
         try:
             async with session.post(
                 self.IMAGE_URL, json=payload, headers=self._auth_headers()
             ) as response:
+                if 200 <= response.status < 300:
+                    meter.note_billed()
                 body = await response.text()
                 if response.status == 429:
                     raise RuntimeError(f"HTTP 429 rate limit: {body[:200]}")
@@ -445,41 +521,42 @@ class OpenRouterAI:
                     raise RuntimeError(f"HTTP {response.status}: {body[:200]}")
 
                 data = await response.json(content_type=None)
+                if not isinstance(data, dict):
+                    logger.warning("OpenRouter image payload is not an object")
+                    return None
+                meter.note_usage(data.get("usage"))
                 items = data.get("data") or []
                 if not items:
                     logger.warning("OpenRouter image empty data: %s", body[:300])
-                    return None, None
+                    return None
 
                 item = items[0] or {}
                 b64 = item.get("b64_json") or item.get("b64") or ""
                 if not b64 and item.get("url"):
                     async with session.get(item["url"]) as img_resp:
                         if img_resp.status == 200:
-                            content = await img_resp.read()
-                            usage = data.get("usage") or {}
-                            return content, usage.get("cost")
-                        return None, None
+                            return await img_resp.read()
+                        return None
 
-                decoded = self._decode_image_b64(b64)
-                usage = data.get("usage") or {}
-                return decoded, usage.get("cost")
+                return self._decode_image_b64(b64)
         except asyncio.TimeoutError as e:
             raise TimeoutError("OpenRouter image timed out") from e
 
     async def _generate_image(
-        self, payload: Dict[str, Any]
-    ) -> tuple[Optional[bytes], Optional[float]]:
+        self, payload: Dict[str, Any], meter: UsageMeter
+    ) -> Optional[bytes]:
         """Image generation with RetryPolicy (no ad-hoc sleep loops)."""
         try:
-            return await self._retry_policy.execute(self._generate_image_once, payload)
+            return await self._retry_policy.execute(self._generate_image_once, payload, meter)
         except Exception as e:
             logger.warning("OpenRouter image exhausted / failed: %s", e)
-            return None, None
+            return None
 
     def get_statistics(self) -> Dict[str, Any]:
         success_rate = 0.0
         if self.stats["requests_made"] > 0:
             success_rate = (self.stats["successful_requests"] / self.stats["requests_made"]) * 100
+        spend = self.spend_cap.summary()
         return {
             "requests_made": self.stats["requests_made"],
             "total_requests": self.stats["requests_made"],
@@ -488,6 +565,12 @@ class OpenRouterAI:
             "success_rate": f"{success_rate:.1f}%",
             "images_generated": self.stats["images_generated"],
             "image_cost_usd": round(self.stats.get("image_cost_usd", 0.0), 6),
+            "text_cost_usd": round(self.stats.get("text_cost_usd", 0.0), 6),
+            "spend_blocked": self.stats.get("spend_blocked", 0),
+            "spend_usd_month": spend["spent_usd"],
+            "spend_cap_usd": spend["cap_usd"],
+            "spend_month": spend["month"],
+            "spend_fail_closed": spend["fail_closed"],
             "models_used": self.stats["models_used"],
             "available_models": list(self.MODELS.keys()),
             "provider": "openrouter",

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Learning stack composition root (Wave 1–3).
+"""Learning stack composition root (Wave 1–3 + closed-loop guard).
 
 Owns construction of PolicyLearner, FormatBandit, EngagementLearner,
-FollowerTracker, LlmRetro, SafetyGovernor, and AgentDecisionLog.
+FollowerTracker, LlmRetro, SafetyGovernor, LearningGuard, HypothesisLedger,
+and AgentDecisionLog.
 
 Import rules:
 - Must not import ``bluesky_bot_v2``.
@@ -11,6 +12,7 @@ Import rules:
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
 from agent_decision_log import AgentDecisionLog
@@ -19,6 +21,9 @@ from engagement_learner import (
     eligible_engagement_catch_up_checks,
 )
 from follower_tracker import FollowerTracker
+from learning_guard import LearningGuard, LearningGuardStatus
+from learning_hypotheses import HypothesisLedger
+from learning_public_report import write_weekly_reports
 from llm_retro import LlmRetro
 from policy_learner import (
     FORMAT_ARM_KEYS,
@@ -45,6 +50,8 @@ class LearningOrchestrator:
         safety_governor: SafetyGovernor,
         decision_log: AgentDecisionLog,
         config_path: str,
+        learning_guard: Optional[LearningGuard] = None,
+        hypothesis_ledger: Optional[HypothesisLedger] = None,
     ) -> None:
         self.policy_learner = policy_learner
         self.format_bandit = format_bandit
@@ -54,6 +61,8 @@ class LearningOrchestrator:
         self.safety_governor = safety_governor
         self.decision_log = decision_log
         self.config_path = config_path
+        self.learning_guard = learning_guard or LearningGuard({"enabled": False})
+        self.hypothesis_ledger = hypothesis_ledger or HypothesisLedger()
 
     @classmethod
     def from_config(
@@ -116,6 +125,12 @@ class LearningOrchestrator:
         )
 
         safety_governor = SafetyGovernor(cfg.get("safety_governor", {}))
+        learning_guard = LearningGuard(cfg.get("learning_guard", {}))
+        hyp_cfg = cfg.get("llm_retro", {}) or {}
+        hypothesis_ledger = HypothesisLedger(
+            path=hyp_cfg.get("hypothesis_path", "reports/learning_hypotheses.jsonl"),
+            review_days=int(hyp_cfg.get("review_days", 7) or 7),
+        )
 
         return cls(
             policy_learner=policy_learner,
@@ -126,6 +141,8 @@ class LearningOrchestrator:
             safety_governor=safety_governor,
             decision_log=decision_log,
             config_path=config_path,
+            learning_guard=learning_guard,
+            hypothesis_ledger=hypothesis_ledger,
         )
 
     def safety_status(
@@ -134,14 +151,194 @@ class LearningOrchestrator:
         circuit_open: dict[str, bool] | None,
         followers_delta_1h: float | None,
         consecutive_errors: int = 0,
+        *,
+        strategy_report: Mapping[str, Any] | None = None,
+        persist_learning_guard: bool = False,
     ) -> SafetyStatus:
-        """Delegate to :meth:`SafetyGovernor.evaluate`."""
-        return self.safety_governor.evaluate(
+        """Operational SafetyGovernor + LearningGuard KPI gates."""
+        status = self.safety_governor.evaluate(
             budget_summary=budget_summary,
             circuit_open=circuit_open,
             followers_delta_1h=followers_delta_1h,
             consecutive_errors=consecutive_errors,
         )
+        report = strategy_report
+        if report is None:
+            try:
+                report = self.policy_learner.report()
+            except Exception:
+                report = {}
+        guard = self.learning_guard.evaluate(
+            report, persist=persist_learning_guard
+        )
+        return self.merge_learning_guard(status, guard)
+
+    @staticmethod
+    def merge_learning_guard(
+        status: SafetyStatus, guard: LearningGuardStatus
+    ) -> SafetyStatus:
+        reasons = list(status.reasons) + [
+            f"learning:{r}" for r in (guard.reasons or [])
+        ]
+        return SafetyStatus(
+            ok=status.ok and guard.ok,
+            reasons=reasons,
+            can_credit=status.can_credit,
+            can_sync_config=status.can_sync_config and guard.can_sync_config,
+            can_publish=status.can_publish,
+            can_engagement=status.can_engagement,
+            can_apply_retro=status.can_apply_retro and guard.can_apply_retro,
+        )
+
+    def build_weekly_snapshot(
+        self,
+        *,
+        safety: SafetyStatus | None = None,
+        retro: Mapping[str, Any] | None = None,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Unified strategy+format+engagement+guard snapshot for LLM/humans."""
+        now_utc = now or datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        strategy = {}
+        fmt: dict[str, Any] = {}
+        eng: dict[str, Any] = {}
+        try:
+            strategy = self.policy_learner.report()
+        except Exception as exc:
+            logger.warning("weekly snapshot strategy report failed: %s", exc)
+        if self.format_bandit is not None:
+            try:
+                fmt = self.format_bandit.report()
+            except Exception as exc:
+                logger.warning("weekly snapshot format report failed: %s", exc)
+        if self.engagement_learner is not None:
+            try:
+                eng = self.engagement_learner.report()
+            except Exception as exc:
+                logger.warning("weekly snapshot engagement report failed: %s", exc)
+
+        guard_status = self.learning_guard.evaluate(strategy, persist=False)
+        open_hyps = []
+        try:
+            open_hyps = [
+                h
+                for h in self.hypothesis_ledger.read_all()
+                if h.get("status") in ("applied", "proposed")
+                and h.get("outcome") is None
+            ][-20:]
+        except Exception:
+            open_hyps = []
+
+        safety_payload = {}
+        if safety is not None:
+            safety_payload = {
+                "ok": safety.ok,
+                "reasons": list(safety.reasons),
+                "can_sync_config": safety.can_sync_config,
+                "can_apply_retro": safety.can_apply_retro,
+                "can_credit": safety.can_credit,
+            }
+
+        return {
+            "date": now_utc.date().isoformat(),
+            "generated_at": now_utc.isoformat(),
+            "strategy": strategy,
+            "format": fmt,
+            "engagement": eng,
+            "learning_guard": {
+                "ok": guard_status.ok,
+                "reasons": list(guard_status.reasons),
+                "can_sync_config": guard_status.can_sync_config,
+                "can_apply_retro": guard_status.can_apply_retro,
+                "metrics": dict(guard_status.metrics),
+            },
+            "safety": safety_payload,
+            "retro": dict(retro or {}),
+            "hypotheses_open": open_hyps,
+        }
+
+    def write_weekly_public_report(
+        self,
+        snapshot: Mapping[str, Any] | None = None,
+        *,
+        report_dir: str = "reports",
+        now: Optional[datetime] = None,
+    ) -> dict[str, str]:
+        snap = snapshot or self.build_weekly_snapshot(now=now)
+        return write_weekly_reports(snap, report_dir=report_dir, now=now)
+
+    def hot_reload_learning_params(self, patch: Mapping[str, Any]) -> None:
+        """Push allowlisted knobs into live learner param dicts."""
+        if not patch:
+            return
+        for learner in (
+            self.policy_learner,
+            self.format_bandit,
+            getattr(self.engagement_learner, "learner", None),
+        ):
+            if learner is None or not isinstance(getattr(learner, "params", None), dict):
+                continue
+            for key, value in patch.items():
+                learner.params[key] = value
+
+    def review_due_hypotheses(
+        self,
+        *,
+        config: dict | None = None,
+        mean_reward_drop_pct: float = 0.25,
+        now: Optional[datetime] = None,
+    ) -> list[dict[str, Any]]:
+        """Review applied hypotheses; rollback on fail. Returns outcomes."""
+        results: list[dict[str, Any]] = []
+        try:
+            metrics = self.learning_guard.evaluate(
+                self.policy_learner.report(), persist=False
+            ).metrics
+        except Exception:
+            metrics = {}
+        for entry in self.hypothesis_ledger.due_for_review(now=now):
+            outcome = self.hypothesis_ledger.review_against_metrics(
+                entry, metrics, mean_reward_drop_pct=mean_reward_drop_pct
+            )
+            rolled = False
+            if outcome == "fail" and entry.get("applied"):
+                rolled = self.hypothesis_ledger.rollback_patch(
+                    self.config_path, entry
+                )
+                if rolled and config is not None:
+                    before = entry.get("before") or {}
+                    lp = config.setdefault("learning_parameters", {})
+                    if not isinstance(lp, dict):
+                        lp = {}
+                        config["learning_parameters"] = lp
+                    for key, value in before.items():
+                        lp[key] = value
+                    self.hot_reload_learning_params(before)
+            updated = self.hypothesis_ledger.mark_outcome(
+                str(entry.get("id")),
+                outcome,
+                metrics=metrics,
+                rolled_back=rolled,
+                now=now,
+            )
+            if updated:
+                results.append(updated)
+                try:
+                    self.decision_log.log(
+                        domain="learning",
+                        action="hypothesis_review",
+                        arm=str(entry.get("id") or ""),
+                        reason=outcome,
+                        context={
+                            "rolled_back": rolled,
+                            "patch": entry.get("patch") or {},
+                        },
+                    )
+                except Exception:
+                    pass
+        return results
 
     def log_pick(
         self,
@@ -265,6 +462,13 @@ class LearningOrchestrator:
                     )
 
         if strategy_credited > 0:
+            # Refresh learning KPI baseline after real credit.
+            try:
+                self.learning_guard.evaluate(
+                    self.policy_learner.report(), persist=True
+                )
+            except Exception as exc:
+                logger.debug("learning_guard persist after credit failed: %s", exc)
             if can_sync_config and config is not None:
                 self.policy_learner.sync_config_weights(self.config_path)
                 config["post_strategies"] = self.policy_learner.export_weights()

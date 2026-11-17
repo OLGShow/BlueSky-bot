@@ -71,16 +71,18 @@ class ImagePostHelper:
         hashtags = structured_content.get("hashtags", "")
         final_post_text = f"{post_text}\n\n{hashtags}".strip()
 
-        image_prompt = await self._ports.image_prompt.create_prompt(
-            image_prompt_text
-        )
+        # Prefer finished post text for visuals; stub is API-compat fallback only.
+        prompt_source = str(post_text).strip() or image_prompt_text
+        image_prompt = await self._ports.image_prompt.create_prompt(prompt_source)
         image_data = await self._ports.image_gen.generate_image_data(image_prompt)
 
         if image_data:
             logger.info("✅ Изображение для поста типа '%s' сгенерировано.", content_type)
             image_blob = await self._ports.image_upload.upload(image_data)
             if image_blob:
-                alt_text = f"Арт-иллюстрация на тему: {image_prompt_text[:80]}..."
+                alt_basis = str(post_text).strip() or image_prompt_text
+                alt_snippet = alt_basis[:80] + ("..." if len(alt_basis) > 80 else "")
+                alt_text = f"Illustration for post: {alt_snippet}"
                 return self._ports.posts.create_post(
                     final_post_text,
                     content_type=content_type,

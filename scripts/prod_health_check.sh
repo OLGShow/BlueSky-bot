@@ -38,5 +38,5 @@ ssh "$TARGET" "journalctl -u bluesky-bot --since '7 days ago' --no-pager | grep 
 ssh "$TARGET" "journalctl -u bluesky-bot --since '24 hours ago' --no-pager | grep -ciE '\berror\b|HTTP[^[:space:]]*[[:space:]]+429([[:space:]]|$)' || true"
 
 echo "== 4. Growth baseline =="
-ssh "$TARGET" "python3 - --path '$REMOTE_DIR'" < "$REPO_ROOT/scripts/growth_baseline.py" > "$OUT"
+ssh "$TARGET" "cd '$REMOTE_DIR' && python3 - --path '$REMOTE_DIR'" < "$REPO_ROOT/scripts/growth_baseline.py" > "$OUT"
 echo "baseline -> $OUT"

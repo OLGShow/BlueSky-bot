@@ -198,7 +198,9 @@ class TestViralHotTakeStrategy(unittest.TestCase):
         self.assertEqual(viral.calls, 1)
         self.assertEqual(content.calls[0][1], "powerful")
         self.assertIn("Crypto is just gambling", content.calls[0][0])
-        self.assertIn("controversial opinion about", prompt.calls[0])
+        # IMG: image prompt is built from the finished post text
+        self.assertEqual(prompt.calls[0], "A provocative but thoughtful hot take.")
+        self.assertIn("Illustration for post:", posts.calls[0]["image_alt_text"])
 
     def test_empty_structured_uses_fallback(self) -> None:
         from strategies.viral_posts import ViralHotTakeStrategy

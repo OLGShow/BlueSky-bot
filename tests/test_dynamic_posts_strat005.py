@@ -237,7 +237,8 @@ class TestDynamicPostsStrategies(unittest.TestCase):
 
         self.assertIsInstance(result, FakePost)
         self.assertEqual(dynamic.generate_calls, [None])
-        self.assertEqual(image_prompt.calls, ["growth mindset"])
+        # IMG: image prompt is built from the finished post text, not the topic stub
+        self.assertEqual(image_prompt.calls, ["A thoughtful dynamic take on the topic."])
         self.assertEqual(posts.calls[0]["content_type"], "personal")
         self.assertIn("thoughtful dynamic take", posts.calls[0]["text"])
         self.assertEqual(emergency.calls, 0)

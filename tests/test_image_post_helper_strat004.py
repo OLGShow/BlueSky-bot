@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-STRAT-004: ImagePostHelper / ThemePostHelper — hermetic tests with fakes.
+STRAT-004 / IMG-003: ImagePostHelper / ThemePostHelper — hermetic tests with fakes.
 
-No network, atproto, or AutonomousBlueskyBotV2.
+No network, atproto, or live AutonomousBlueskyBotV2.
 
 Covers:
   - happy path (structured → image → blob → post with image)
@@ -10,6 +10,10 @@ Covers:
   - image miss → text-only post
   - strategies package has no bluesky_bot_v2 import (AST)
   - ThemePostHelper delegates into ImagePostHelper
+  - IMG-003: prompt input = post_text (not topic stub) on happy path
+  - IMG-003: empty / whitespace post_text → stub image_prompt_text
+  - IMG-003: alt text from post (`Illustration for post:`), no neon-art wording
+  - IMG-003: source contract for Desired Style + fallback in bluesky_bot_v2.py
 
 Run:
   python tests/test_image_post_helper_strat004.py
@@ -42,6 +46,18 @@ FALLBACK = {
     "post_text": "Fallback thought of the day.",
     "hashtags": "#fallback",
 }
+
+# IMG-002 style contract — strings that must be absent / present in bot source.
+OLD_DESIRED_STYLE = "Digital art, vibrant colors, slightly abstract, emotional."
+OLD_FALLBACK = (
+    "Abstract digital art, vibrant colors, lines and shapes, expressive"
+)
+NEW_FALLBACK = (
+    "Muted editorial photograph of a single clear subject, "
+    "natural light, simple background, no text, no neon"
+)
+BOT_MODULE = APP_DIR / "bluesky_bot_v2.py"
+FENCE_MODULE = APP_DIR / "prompt_fence.py"
 
 
 # --- Structural fakes ---
@@ -205,11 +221,90 @@ class TestImagePostHelper(unittest.TestCase):
         self.assertEqual(result.image_blob, {"cid": "bafyfake"})
         self.assertIsNotNone(result.image_alt_text)
         self.assertIn("A thoughtful take", result.text)
-        self.assertEqual(prompt.calls, ["AI theme"])
+        # IMG-001: prompt from structured post_text, not topic stub.
+        self.assertEqual(prompt.calls, [STRUCTURED["post_text"]])
+        self.assertNotIn("AI theme", prompt.calls)
         self.assertEqual(gen.calls, ["digital art prompt"])
         self.assertEqual(upload.calls, [b"PNGDATA"])
         self.assertEqual(len(posts.calls), 1)
         self.assertIsNotNone(posts.calls[0]["image_blob"])
+
+    def test_prompt_uses_post_text_not_stub(self) -> None:
+        """IMG-003: FakeImagePrompt receives STRUCTURED post_text, not stub."""
+        from strategies.image_post import ImagePostHelper
+
+        ports, posts, prompt, gen, upload = _make_image_ports()
+        helper = ImagePostHelper(ports)
+        stub = "controversial opinion about AI theme"
+
+        async def content_creator():
+            return dict(STRUCTURED)
+
+        result = asyncio.run(
+            helper.create(content_creator, stub, "ai_insight")
+        )
+
+        self.assertEqual(prompt.calls, [STRUCTURED["post_text"]])
+        self.assertNotEqual(prompt.calls[0], stub)
+        self.assertNotIn(stub, prompt.calls)
+        self.assertTrue(
+            result.image_alt_text.startswith("Illustration for post:"),
+            result.image_alt_text,
+        )
+        self.assertIn("A thoughtful take", result.image_alt_text)
+        self.assertNotIn("Арт-иллюстрация", result.image_alt_text)
+        self.assertNotIn(stub, result.image_alt_text or "")
+
+    def test_empty_post_text_falls_back_to_stub(self) -> None:
+        """IMG-003: empty / whitespace-only post_text → image_prompt_text stub."""
+        from strategies.image_post import ImagePostHelper
+
+        ports, posts, prompt, gen, upload = _make_image_ports()
+        helper = ImagePostHelper(ports)
+        stub = "controversial opinion about silence"
+
+        for blank in ("", "   ", "\t\n"):
+            with self.subTest(post_text=repr(blank)):
+                prompt.calls.clear()
+                gen.calls.clear()
+                upload.calls.clear()
+                posts.calls.clear()
+
+                async def content_creator(blank=blank):
+                    return {"post_text": blank, "hashtags": "#edge"}
+
+                result = asyncio.run(
+                    helper.create(content_creator, stub, "tip")
+                )
+
+                self.assertEqual(prompt.calls, [stub])
+                self.assertIsNotNone(result.image_blob)
+                self.assertTrue(
+                    result.image_alt_text.startswith("Illustration for post:"),
+                    result.image_alt_text,
+                )
+                self.assertIn(stub[:80], result.image_alt_text)
+                self.assertNotIn("Арт-иллюстрация", result.image_alt_text)
+
+    def test_alt_text_truncates_long_post(self) -> None:
+        """IMG-003: alt uses first 80 chars of post_text + ellipsis."""
+        from strategies.image_post import ImagePostHelper
+
+        ports, posts, prompt, gen, upload = _make_image_ports()
+        helper = ImagePostHelper(ports)
+        long_text = "X" * 120
+
+        async def content_creator():
+            return {"post_text": long_text, "hashtags": "#long"}
+
+        result = asyncio.run(
+            helper.create(content_creator, "unused stub", "tip")
+        )
+
+        self.assertEqual(prompt.calls, [long_text])
+        expected_alt = f"Illustration for post: {long_text[:80]}..."
+        self.assertEqual(result.image_alt_text, expected_alt)
+        self.assertNotIn("Арт-иллюстрация", result.image_alt_text)
 
     def test_empty_content_uses_fallback_dict(self) -> None:
         from strategies.image_post import ImagePostHelper
@@ -258,7 +353,9 @@ class TestImagePostHelper(unittest.TestCase):
         self.assertEqual(result.content_type, "tip")
         self.assertIsNone(result.image_blob)
         self.assertIn("A thoughtful take", result.text)
-        self.assertEqual(prompt.calls, ["quiet theme"])
+        # Image path still builds prompt from post_text even when gen misses.
+        self.assertEqual(prompt.calls, [STRUCTURED["post_text"]])
+        self.assertNotIn("quiet theme", prompt.calls)
         self.assertEqual(gen.calls, ["digital art prompt"])
         self.assertEqual(upload.calls, [])
         self.assertEqual(len(posts.calls), 1)
@@ -302,8 +399,15 @@ class TestThemePostHelper(unittest.TestCase):
         self.assertEqual(len(content.calls), 1)
         self.assertEqual(content.calls[0][1], "powerful")
         self.assertIn("daily AI habits", content.calls[0][0])
-        self.assertEqual(prompt.calls, ["daily AI habits"])
+        # Theme name is stub only; prompt input is structured post_text.
+        self.assertEqual(prompt.calls, [STRUCTURED["post_text"]])
+        self.assertNotIn("daily AI habits", prompt.calls)
         self.assertEqual(upload.calls, [b"PNGDATA"])
+        self.assertTrue(
+            result.image_alt_text.startswith("Illustration for post:"),
+            result.image_alt_text,
+        )
+        self.assertNotIn("Арт-иллюстрация", result.image_alt_text)
 
     def test_theme_empty_structured_uses_fallback(self) -> None:
         from strategies.image_post import ThemePostHelper
@@ -349,6 +453,59 @@ class TestPackageExports(unittest.TestCase):
         self.assertIn("ImagePostPorts", strategies.__all__)
         self.assertIn("ThemePostPorts", strategies.__all__)
         self.assertIs(strategies.ImagePostHelper, strategies.ImagePostHelper)
+
+
+class TestImagePromptStyleContract(unittest.TestCase):
+    """IMG-003: hermetic source contract for create_image_prompt_from_text.
+
+    Reads ``bluesky_bot_v2.py`` and ``prompt_fence.py`` as text / AST — no
+    import of the live bot, no network, no OpenRouter / atproto.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not BOT_MODULE.is_file():
+            raise AssertionError(f"missing {BOT_MODULE}")
+        cls.source = BOT_MODULE.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source, filename=str(BOT_MODULE))
+        cls.fence_source = FENCE_MODULE.read_text(encoding="utf-8")
+
+    def test_create_image_prompt_from_text_method_exists(self) -> None:
+        bot_cls = None
+        for node in self.tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "AutonomousBlueskyBotV2":
+                bot_cls = node
+                break
+        self.assertIsNotNone(bot_cls, "AutonomousBlueskyBotV2 missing")
+        methods = {
+            n.name
+            for n in bot_cls.body
+            if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
+        }
+        self.assertIn("create_image_prompt_from_text", methods)
+
+    def test_old_desired_style_and_fallback_absent(self) -> None:
+        self.assertNotIn(OLD_DESIRED_STYLE, self.source)
+        self.assertNotIn(OLD_FALLBACK, self.source)
+        self.assertNotIn(OLD_DESIRED_STYLE, self.fence_source)
+        self.assertNotIn(OLD_FALLBACK, self.fence_source)
+
+    def test_new_desired_style_keywords_present(self) -> None:
+        # Style contract lives in prompt_fence.py; the bot must import it.
+        self.assertIn("from prompt_fence import", self.source)
+        self.assertIn("build_image_prompt", self.source)
+        self.assertIn("Desired Style:", self.fence_source)
+        self.assertIn("Clean editorial photography", self.fence_source)
+        self.assertIn("minimal flat vector", self.fence_source)
+        self.assertIn("muted", self.fence_source.lower())
+        self.assertIn("No text", self.fence_source)
+        self.assertIn("logos", self.fence_source.lower())
+        self.assertIn("No neon", self.fence_source)
+        self.assertIn("oil-paint", self.fence_source)
+        self.assertIn("vortex", self.fence_source.lower())
+
+    def test_new_fallback_present(self) -> None:
+        self.assertIn(NEW_FALLBACK, self.source)
 
 
 if __name__ == "__main__":

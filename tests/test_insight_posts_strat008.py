@@ -209,8 +209,9 @@ class TestPersonalInsightStrategy(unittest.TestCase):
         self.assertEqual(len(content.calls), 1)
         self.assertEqual(content.calls[0][1], "creative")
         self.assertIn("biggest career mistake", content.calls[0][0])
+        # IMG: image prompt comes from the finished post text
         self.assertEqual(
-            prompt.calls, ["personal insight about biggest career mistake"]
+            prompt.calls, ["A hard-won personal lesson about the topic."]
         )
         self.assertEqual(upload.calls, [b"PNGDATA"])
         self.assertIn("hard-won personal lesson", result.text)
@@ -268,9 +269,9 @@ class TestPredictionStrategy(unittest.TestCase):
         self.assertEqual(len(content.calls), 1)
         self.assertEqual(content.calls[0][1], "powerful")
         self.assertIn("AI development in 2025", content.calls[0][0])
+        # IMG: image prompt comes from the finished post text
         self.assertEqual(
-            prompt.calls,
-            ["future prediction about AI development in 2025"],
+            prompt.calls, ["A hard-won personal lesson about the topic."]
         )
         self.assertEqual(upload.calls, [b"PNGDATA"])
 

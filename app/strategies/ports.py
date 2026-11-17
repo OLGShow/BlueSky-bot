@@ -43,7 +43,7 @@ Deps inventory: image / theme helpers (STRAT-004)
 | Bot call / field (today)                              | Port / field here                 | Role |
 |-------------------------------------------------------|-----------------------------------|------|
 | ``formatter.create_post(text, content_type=, …)``     | ``PostFactoryPort`` (shared)      | Text / image post shell |
-| ``create_image_prompt_from_text(topic)``              | ``ImagePromptPort.create_prompt`` | LLM visual prompt from topic |
+| ``create_image_prompt_from_text(text)``               | ``ImagePromptPort.create_prompt`` | LLM visual prompt from post text |
 | ``pollinations_ai.generate_image_data(prompt)``       | ``ImageGeneratorPort``            | Bytes from image model |
 | ``upload_image_data_to_bluesky(bytes)``               | ``ImageUploadPort.upload``        | ATProto blob for embed |
 | ``generate_structured_post_content(prompt, …)``       | ``StructuredContentPort`` (theme) | Theme LLM JSON payload |
@@ -356,7 +356,7 @@ class NewsStrategyPorts:
 
 @runtime_checkable
 class ImagePromptPort(Protocol):
-    """Turn a topic/text into a visual generation prompt."""
+    """Turn post text (or stub fallback) into a visual generation prompt."""
 
     async def create_prompt(self, text: str) -> str: ...
 

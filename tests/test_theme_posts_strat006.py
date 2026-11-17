@@ -214,7 +214,8 @@ class TestQualityAiInsightStrategy(unittest.TestCase):
         self.assertEqual(len(content.calls), 1)
         self.assertEqual(content.calls[0][1], "powerful")
         self.assertIn(theme, content.calls[0][0])
-        self.assertEqual(prompt.calls, [theme])
+        # IMG: image prompt comes from the finished post text
+        self.assertEqual(prompt.calls, ["A thoughtful take on the selected theme."])
         self.assertEqual(upload.calls, [b"PNGDATA"])
         self.assertIn("thoughtful take", result.text)
 
@@ -279,7 +280,8 @@ class TestQualityListStrategy(unittest.TestCase):
         self.assertEqual(len(content.calls), 1)
         self.assertEqual(content.calls[0][1], "creative")
         self.assertIn(theme, content.calls[0][0])
-        self.assertEqual(prompt.calls, [theme])
+        # IMG: image prompt comes from the finished post text
+        self.assertEqual(prompt.calls, ["A thoughtful take on the selected theme."])
         self.assertEqual(upload.calls, [b"PNGDATA"])
 
     def test_empty_structured_uses_fallback(self) -> None:

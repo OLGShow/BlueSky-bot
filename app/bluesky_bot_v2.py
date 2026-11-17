@@ -54,6 +54,7 @@ from bluesky_rich_posts import BlueskyRichPostCreator, PostFactory, ImageData, L
 # AI adapters: OpenRouter (preferred) or Pollinations (legacy)
 from pollinations_adapter import PollinationsAI
 from openrouter_adapter import OpenRouterAI
+from prompt_fence import IMAGE_PROMPT_SYSTEM, UNTRUSTED_DATA_RULE, build_image_prompt, fence_untrusted
 
 # Импорт улучшений AI
 from ai_improvements import ContentQualityAnalyzer, EngagementOptimizer
@@ -3187,25 +3188,11 @@ class AutonomousBlueskyBotV2:
 
     async def create_image_prompt_from_text(self, text: str) -> str:
         """Создает качественный промпт для генерации изображения из текста поста"""
-        
-        prompt = f"""
-        Extract the core visual essence from the following text and create a concise, descriptive, artistic prompt in English for an image generation AI (like DALL-E 3).
-        Focus on concepts, objects, and mood. Avoid text in the image. The prompt should be short and powerful.
-
-        Text: "{text}"
-
-        Desired Style: Digital art, vibrant colors, slightly abstract, emotional.
-
-        Example:
-        Text: "Friday code is a special art. Either brilliant or catastrophic 🎭"
-        Prompt: "Digital art of a split screen, one side showing a glowing, elegant line of code, the other side showing chaotic, messy spaghetti code, vibrant colors, dramatic contrast."
-
-        Create the English prompt now:
-        """
-        # Используем мощную модель для творческой задачи
+        prompt = build_image_prompt(text)
         image_prompt = await self.pollinations_ai.generate_content(
             prompt,
-            model_key='powerful' 
+            model_key='powerful',
+            system_role=IMAGE_PROMPT_SYSTEM,
         )
 
         if image_prompt and not image_prompt.startswith("❌"):
@@ -3215,7 +3202,7 @@ class AutonomousBlueskyBotV2:
             return cleaned_prompt
             
         logger.warning("⚠️ Не удалось создать промпт для изображения. Используем fallback.")
-        return "Abstract digital art, vibrant colors, lines and shapes, expressive" # Fallback промпт
+        return "Muted editorial photograph of a single clear subject, natural light, simple background, no text, no neon" # Fallback промпт
 
     async def upload_image_data_to_bluesky(self, image_data: bytes) -> Optional[Dict]:
         """Thin delegate → :class:`MediaService` (CallableImageUpload compat)."""

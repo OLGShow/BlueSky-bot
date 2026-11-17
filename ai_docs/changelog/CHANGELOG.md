@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+- RSS/publish: bare `except Exception: pass` now logs (no silent `record_fetch` / Trend Radar failure).
+- CI: ruff critical + bandit high gate; non-blocking full lint/bandit artifact job; `requirements-dev.txt`.
+- Dry-run lift checklist updated for closed-loop artifacts (`what_we_learned`, hypotheses, learning_guard).
+
 ### Added
+- Closed learning loop: `learning_guard.py` KPI kill-switch (credit mass / mean reward / top-arm monopoly → block sync+retro), weekly snapshot + `what_we_learned_*.md` (`learning_public_report.py`), hypothesis ledger with review/rollback (`learning_hypotheses.py`), retro gated by `can_sync_config`/`can_apply_retro` and fed strategy+format+engagement context.
+- OpenRouter hard monthly USD cap (`llm_spend_cap.py`, `openrouter_spend` in `bot_config.json`): reserve-before-call, persisted ledger, generation stops at `max_monthly_spend_usd` (default $10). Untrusted post text is fenced before comment and image-prompt calls (`prompt_fence.py`). Background tasks log `task.exception()` (`background_tasks.py`).
 - Wave 3 autonomy: followers-delta reward (`FollowerTracker`), weekly allowlisted `LlmRetro`, `SafetyGovernor` gates; report [wave3-autonomous-goal](../develop/reports/2026-10-19-wave3-autonomous-goal.md)
 - Autonomous learning agent Wave 1+2: Thompson `PolicyLearner` (strategy) + FormatBandit + `EngagementLearner` + `AgentDecisionLog` (PLRN); report [autonomous-learning-agent](../develop/reports/2026-10-19-autonomous-learning-agent.md); [ADR-002](../develop/architecture/ADR-002-policy-learner-bandit.md); deploy [checklist](../develop/reports/2026-10-19-learning-deploy-checklist.md)
 - Thin bot shell: `relevance_scoring.py`, `follow_strategy.py`, `rss_content.py` (REL/FOL/RSS-001); architecture evening re-score **7.5/10**
@@ -38,6 +45,7 @@
 - Audit deferred/FP tracking: [ISS-001](../develop/issues/ISS-001-audit-deferred-fp-findings.md)
 
 ### Changed
+- Image posts: visual prompt from finished `post_text` (stub fallback); muted editorial/flat style with bans on text/neon/oil/vortex; alt `Illustration for post: …`; suite 14/14; deploy SHA match on host; report [image-prompt-from-post](../develop/reports/2026-10-27-image-prompt-from-post-implementation.md)
 - Strategy learning: stub SEAL + LEARN-001 apply replaced by `PolicyLearner` bandit (sole `post_strategies` writer); format pick prefers FormatBandit over `ABEngine` ε-greedy
 - Formatter / rich_posts use injected shared `ClientSession` (HTTP-002); Phase 6 shared-HTTP complete for AI + post formatters
 - ATProto + media upload paths use `retry_atproto` / `retry_media_upload` via `RetryPolicy.execute` (RETRY-003); Phase 4 outbound retry complete for catalogued I/O

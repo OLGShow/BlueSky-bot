@@ -25,7 +25,39 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
+
+      - name: Ruff (critical pyflakes / syntax)
+        # Full E/F across legacy app/ is phased; gate undefined names + syntax.
+        run: python -m ruff check app tests --select E9,F821,F822,F823
+
+      - name: Bandit (high severity)
+        run: python -m bandit -r app -x app/verify_bot.py -lll -q
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+
+  lint-report:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lint tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff bandit
+      - name: Ruff full report (non-blocking)
+        run: |
+          python -m ruff check app tests --statistics || true
+      - name: Bandit JSON artifact (non-blocking)
+        run: |
+          mkdir -p reports
+          python -m bandit -r app -x app/verify_bot.py -f json -o reports/security_bandit.json || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bandit-report
+          path: reports/security_bandit.json
+          if-no-files-found: ignore

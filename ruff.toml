@@ -1,0 +1,19 @@
+# Lint config for local/CI reports. Blocking CI gate uses a narrower select
+# in .github/workflows/ci.yml (E9/F821+) until legacy F401 debt is cleared.
+target-version = "py311"
+line-length = 100
+extend-exclude = ["opt", "packaging/_stage", "packaging/dist"]
+
+[lint]
+select = [
+  "E",   # pycodestyle errors
+  "F",   # pyflakes
+  "B",   # bugbear
+]
+ignore = [
+  "E501",  # line length — legacy modules exceed 100
+  "B008",  # function calls in defaults — common in dataclasses/ports
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["B011"]

@@ -130,6 +130,17 @@ bot_memory.pkl
 **/bot_memory.pkl
 bot_memory.json
 **/bot_memory.json
+llm_spend.json
+**/llm_spend.json
+llm_spend.json.bak
+**/llm_spend.json.bak
+learning_guard_state.json
+**/learning_guard_state.json
+learning_hypotheses.jsonl
+**/learning_hypotheses.jsonl
+reports/learning_hypotheses.jsonl
+reports/learning_weekly_*.json
+reports/what_we_learned_*.md
 bot_heartbeat.txt
 monitor.log
 server-memory/

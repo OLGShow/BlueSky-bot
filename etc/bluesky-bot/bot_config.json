@@ -359,7 +359,18 @@
     "enabled": true,
     "interval_days": 7,
     "state_path": "learning_retro_state.json",
-    "dry_run": true
+    "dry_run": true,
+    "hypothesis_path": "reports/learning_hypotheses.jsonl",
+    "review_days": 7
+  },
+  "learning_guard": {
+    "enabled": true,
+    "state_path": "learning_guard_state.json",
+    "min_credit_mass": 3.0,
+    "baseline_min_samples": 5,
+    "mean_reward_drop_pct": 0.35,
+    "credit_mass_drop_pct": 0.5,
+    "max_top_arm_share": 0.85
   },
   "trends": {
     "enabled": true,
@@ -403,5 +414,11 @@
   "proxy": {
     "enabled": false,
     "sticky_hours": 24
+  },
+  "openrouter_spend": {
+    "max_monthly_spend_usd": 10.0,
+    "state_path": "llm_spend.json",
+    "text_estimate_usd": 0.003,
+    "image_estimate_usd": 0.02
   }
 }

@@ -33,9 +33,9 @@ fi
 echo "== 2. Service state =="
 ssh "$TARGET" "systemctl is-active bluesky-bot && systemctl show bluesky-bot -p MainPID,ActiveEnterTimestamp,NRestarts --value"
 
-echo "== 3. Journal health (7d tracebacks / 24h error|429 lines) =="
+echo "== 3. Journal health (7d tracebacks / 24h error|HTTP 429 lines) =="
 ssh "$TARGET" "journalctl -u bluesky-bot --since '7 days ago' --no-pager | grep -c 'Traceback' || true"
-ssh "$TARGET" "journalctl -u bluesky-bot --since '24 hours ago' --no-pager | grep -ciE 'error|429' || true"
+ssh "$TARGET" "journalctl -u bluesky-bot --since '24 hours ago' --no-pager | grep -ciE '\berror\b|HTTP[^[:space:]]*[[:space:]]+429([[:space:]]|$)' || true"
 
 echo "== 4. Growth baseline =="
 ssh "$TARGET" "python3 - --path '$REMOTE_DIR'" < "$REPO_ROOT/scripts/growth_baseline.py" > "$OUT"

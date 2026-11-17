@@ -166,13 +166,15 @@ class TestBotWiringSource:
         src = _bot_source()
         assert "LearningOrchestrator.from_config" in src
         assert "self.decision_log = self.learning.decision_log" in src
-        assert 'domain="strategy"' in src
-        assert 'domain="format"' in src
-        assert 'domain="engagement"' in src
         assert "_log_bandit_pick" in src
+        assert 'domain="engagement"' in src
         orch = (APP_DIR / "learning_orchestrator.py").read_text(encoding="utf-8")
         assert "from agent_decision_log import AgentDecisionLog" in orch
         assert "AgentDecisionLog(" in orch
+        # strategy/format picks are logged from the publish orchestrator (post-extract)
+        pub = (APP_DIR / "publish_orchestrator.py").read_text(encoding="utf-8")
+        assert 'domain="strategy"' in pub
+        assert 'domain="format"' in pub
 
     def test_agent_decision_log_no_bot_import(self) -> None:
         tree = ast.parse(LOG_PATH.read_text(encoding="utf-8"), filename=str(LOG_PATH))

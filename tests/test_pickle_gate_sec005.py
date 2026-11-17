@@ -49,6 +49,7 @@ class FakeMemory:
     topic_outcomes: Dict = field(default_factory=dict)
     source_outcomes: Dict = field(default_factory=dict)
     pattern_blacklist: List = field(default_factory=list)
+    engagement_actions: List = field(default_factory=list)
 
 
 def _write_pickle(path: str, marker: str = "sec005-marker") -> None:

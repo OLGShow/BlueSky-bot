@@ -219,7 +219,9 @@ class TestBotSourceWiresRetry003(unittest.TestCase):
         self.assertIn("self.retry_atproto.execute", src)
         self.assertIn("self.retry_media_upload.execute", src)
         self.assertIn("self._atproto_execute(", src)
-        self.assertIn("self._media_upload_execute(", src)
+        # Media uploads run through the media service port, injected with the
+        # retry-wrapped execute (media extract); the call site moved out of the bot.
+        self.assertIn("media_upload_execute=self._media_upload_execute", src)
         # Ad-hoc login rate-limit loop removed (RETRY-003)
         self.assertNotIn("base_delay = 60", src)
         self.assertNotIn("for attempt in range(max_retries):", src)

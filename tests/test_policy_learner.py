@@ -8,6 +8,7 @@ import json
 import math
 import random
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -213,8 +214,11 @@ class TestShareCapAndPick:
             },
         )
         # Hot arms: recent activity → no novelty bonus.
-        pl.arms[ARM_A]["last_pick_at"] = "2026-10-19T12:00:00+00:00"
-        pl.arms[ARM_B]["last_pick_at"] = "2026-10-19T12:00:00+00:00"
+        # Relative timestamps: a fixed date drifts out of the "hot" window
+        # over time and the bonus would apply to every arm.
+        hot = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        pl.arms[ARM_A]["last_pick_at"] = hot
+        pl.arms[ARM_B]["last_pick_at"] = hot
         # ARM_C idle (no timestamps) → idle_days=inf → +novelty_bonus.
         assert pl.arms[ARM_C]["last_pick_at"] is None
         assert pl.arms[ARM_C]["last_credit_at"] is None

@@ -21,8 +21,8 @@ OUT="$REPO_ROOT/reports/growth_baseline_$(date +%F).json"
 echo "== 1. Deployed drift vs mirror ($MIRROR) =="
 TMP_EXPECTED="$(mktemp)"; TMP_ACTUAL="$(mktemp)"; TMP_DRIFT="$(mktemp)"
 trap 'rm -f "$TMP_EXPECTED" "$TMP_ACTUAL" "$TMP_DRIFT"' EXIT
-( cd "$MIRROR" && find . -maxdepth 2 \( -name '*.py' -o -name 'bot_config.json' -o -name 'env.example' \) | sort | xargs sha256sum ) > "$TMP_EXPECTED"
-ssh "$TARGET" "cd '$REMOTE_DIR' && find . -maxdepth 2 \( -name '*.py' -o -name 'bot_config.json' -o -name 'env.example' \) | sort | xargs sha256sum" > "$TMP_ACTUAL"
+( cd "$MIRROR" && find . -maxdepth 2 \( -name '*.py' -o -name 'bot_config.json' -o -name 'env.example' \) | LC_ALL=C sort | xargs sha256sum | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' ) > "$TMP_EXPECTED"
+ssh "$TARGET" "cd '$REMOTE_DIR' && find . -maxdepth 2 \( -name '*.py' -o -name 'bot_config.json' -o -name 'env.example' \) | LC_ALL=C sort | xargs sha256sum" | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' > "$TMP_ACTUAL"
 if diff -u "$TMP_EXPECTED" "$TMP_ACTUAL" > "$TMP_DRIFT"; then
   echo "drift: none (deployed code matches mirror)"
 else

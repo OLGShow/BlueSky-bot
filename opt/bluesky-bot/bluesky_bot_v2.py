@@ -39,6 +39,7 @@ from policy_learner import (
     eligible_format_catch_up_checks,
 )
 from follower_tracker import delta_between
+from follow_outcomes import FollowOutcomeTracker
 from follower_analytics import (
     FollowerCohortTracker,
     parse_follower_analytics_config,
@@ -781,10 +782,15 @@ class AutonomousBlueskyBotV2:
         # Thin-shell: RSS / follow / relevance (REL/FOL/RSS-001)
         self.rss_content_fetcher = RssContentFetcher(self._build_rss_content_ports())
         self.follow_policy = FollowPolicy.from_bot_config(self.config)
+        outcome_cfg = self.config.get("follow_outcomes", {}) or {}
+        self.follow_outcomes = FollowOutcomeTracker(
+            str(outcome_cfg.get("state_path") or "follow_outcomes.json")
+        )
         self.follow_strategy_orchestrator = FollowStrategyOrchestrator(
             self._build_follow_ports(),
             policy=self.follow_policy,
             decision_log=self.decision_log,
+            outcome_tracker=self.follow_outcomes,
         )
         # Phase 7: smart engagement orchestrator (ENG-001)
         self.smart_engagement_orchestrator = SmartEngagementOrchestrator(
@@ -2568,19 +2574,15 @@ class AutonomousBlueskyBotV2:
     async def fetch_followers_dids(
         self,
         *,
-        max_pages: int = 8,
+        max_pages: int = 100,
         page_size: int = 100,
     ) -> Optional[List[str]]:
-        """Page ``getFollowers`` with a hard page cap; backoff via ``_atproto_execute``.
-
-        Returns DID list (may be truncated by ``max_pages``), or ``None`` on
-        failure (incident already logged by ``_atproto_execute`` / explicit
-        ``followers_cohort`` stage).
-        """
+        """Page ``getFollowers`` and record whether the snapshot is complete."""
+        self._last_followers_fetch_complete = False
         handle = (self.handle or "").strip()
         if not handle or not getattr(self, "bluesky_client", None):
             return None
-        pages = max(1, min(20, int(max_pages)))
+        pages = max(1, min(100, int(max_pages)))
         limit = max(1, min(100, int(page_size)))
         dids: List[str] = []
         cursor: Optional[str] = None
@@ -2606,6 +2608,7 @@ class AutonomousBlueskyBotV2:
                     break
                 # Mild spacing between pages; retries/backoff live in execute.
                 await asyncio.sleep(0.25)
+            self._last_followers_fetch_complete = not bool(cursor)
             return dids
         except Exception as e:
             # Incident already appended by _atproto_execute (stage followers_cohort).
@@ -2642,11 +2645,12 @@ class AutonomousBlueskyBotV2:
             return
 
         try:
+            complete = bool(getattr(self, "_last_followers_fetch_complete", False))
             tracker = FollowerCohortTracker(
                 path=str(cfg["state_path"]),
                 mode=str(cfg["mode"]),
             )
-            report = tracker.apply(dids)
+            report = tracker.apply(dids, complete=complete)
             path = write_followers_cohort_daily_report(
                 report, out_dir=str(cfg["reports_dir"])
             )
@@ -2655,9 +2659,16 @@ class AutonomousBlueskyBotV2:
                 write_followers_daily_report(
                     report, out_dir=str(cfg["reports_dir"])
                 )
+            outcomes = getattr(self, "follow_outcomes", None)
+            if outcomes is not None:
+                outcome_counts = outcomes.reconcile(dids, complete=complete)
+                if complete:
+                    outcomes.write_daily_report(str(cfg["reports_dir"]))
+                    logger.info("📊 Follow outcomes: %s", outcome_counts)
             logger.info(
-                "📊 Follower cohort: new=%s returned=%s churned=%s net=%s "
+                "📊 Follower cohort: complete=%s new=%s returned=%s churned=%s net=%s "
                 "(sample=%s ids, pages≤%s)",
+                complete,
                 report.get("new"),
                 report.get("returned"),
                 report.get("churned"),

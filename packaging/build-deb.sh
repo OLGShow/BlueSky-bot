@@ -45,6 +45,7 @@ PYFILES=(
     auth_service.py
     bot_cycle.py
     bot_monitor.py
+    content_authenticity.py
     content_ports.py
     content_publish_state.py
     content_service.py
@@ -55,6 +56,7 @@ PYFILES=(
     engagement_ports.py
     engagement_service.py
     engagement_stance.py
+    follow_outcomes.py
     follow_strategy.py
     follower_analytics.py
     follower_tracker.py

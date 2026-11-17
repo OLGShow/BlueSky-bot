@@ -44,7 +44,7 @@ def _gate_friendly_text() -> str:
         "Study data shows AI adoption grew 42% this year because "
         "teams automated reporting workflows. Key takeaway: measure "
         "outcomes, not hype. What metric matters most for your team? "
-        "#AI #productivity"
+        "Source: https://example.com/study #AI #productivity"
     )
 
 

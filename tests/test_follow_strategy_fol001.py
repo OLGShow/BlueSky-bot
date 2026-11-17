@@ -243,8 +243,11 @@ class TestFollowOrchestrator(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as tmp:
+            from follow_outcomes import FollowOutcomeTracker
+
             log_path = str(Path(tmp) / "decisions.jsonl")
             decision_log = AgentDecisionLog(path=log_path, max_lines=100)
+            outcomes = FollowOutcomeTracker(str(Path(tmp) / "outcomes.json"))
 
             async def get_suggestions(*, limit: int = 30):
                 return types.SimpleNamespace(
@@ -280,10 +283,17 @@ class TestFollowOrchestrator(unittest.TestCase):
                 _followed_users=set(),
                 sleep=no_sleep,
             )
-            policy = FollowPolicy(max_follows_per_pass=1, require_bio_keyword=False)
+            policy = FollowPolicy(
+                max_follows_per_pass=1,
+                require_bio_keyword=False,
+                topic_groups={"tech": {"keywords": ["python"], "weight": 1.0}},
+            )
             n = asyncio.run(
                 FollowStrategyOrchestrator(
-                    ports, policy=policy, decision_log=decision_log
+                    ports,
+                    policy=policy,
+                    decision_log=decision_log,
+                    outcome_tracker=outcomes,
                 ).from_suggestions()
             )
             self.assertEqual(n, 1)
@@ -296,6 +306,10 @@ class TestFollowOrchestrator(unittest.TestCase):
             self.assertEqual(entry["reason"], REASON_QUALITY_OK)
             self.assertEqual(entry["context"]["did"], "did:1")
             self.assertEqual(entry["context"]["handle"], "u1")
+            self.assertEqual(entry["context"]["topic"], "tech")
+            self.assertEqual(len(outcomes.events), 1)
+            self.assertEqual(outcomes.events[0]["source"], "suggestions")
+            self.assertEqual(outcomes.events[0]["topic"], "tech")
 
 
 if __name__ == "__main__":

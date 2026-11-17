@@ -13,11 +13,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Awaitable,
     Callable,
+    Mapping,
     MutableSet,
     Optional,
     Protocol,
@@ -27,6 +28,7 @@ from typing import (
 )
 
 from agent_decision_log import AgentDecisionLog
+from engagement_learner import infer_topic
 
 logger = logging.getLogger(__name__)
 
@@ -112,10 +114,13 @@ class FollowPolicy:
     timeline_min_engagement: int = 30
     suggestions_limit: int = 40
     timeline_limit: int = 30
+    topic_groups: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_bot_config(cls, config: Optional[dict] = None) -> "FollowPolicy":
-        raw = (config or {}).get("follow_strategy") or {}
+        config = config or {}
+        raw = config.get("follow_strategy") or {}
+        topic_groups = (config.get("relevance_settings") or {}).get("topic_groups") or {}
         return cls(
             every_n_cycles=max(1, int(raw.get("every_n_cycles", 2))),
             max_follows_per_pass=max(1, int(raw.get("max_follows_per_pass", 3))),
@@ -126,6 +131,7 @@ class FollowPolicy:
             ),
             suggestions_limit=max(10, int(raw.get("suggestions_limit", 40))),
             timeline_limit=max(10, int(raw.get("timeline_limit", 30))),
+            topic_groups=topic_groups,
         )
 
 
@@ -285,17 +291,19 @@ class CallableFollowPorts:
 class FollowStrategyOrchestrator:
     """Suggestions then timeline follow sources (parity with bot)."""
 
-    __slots__ = ("_ports", "_policy", "_decision_log")
+    __slots__ = ("_ports", "_policy", "_decision_log", "_outcomes")
 
     def __init__(
         self,
         ports: CallableFollowPorts,
         policy: Optional[FollowPolicy] = None,
         decision_log: Optional[AgentDecisionLog] = None,
+        outcome_tracker: Optional[Any] = None,
     ) -> None:
         self._ports = ports
         self._policy = policy or FollowPolicy()
         self._decision_log = decision_log
+        self._outcomes = outcome_tracker
 
     def _log_follow(
         self,
@@ -305,25 +313,36 @@ class FollowStrategyOrchestrator:
         did: str,
         handle: str,
         liked_count: int = 0,
+        topic: str = "_other",
     ) -> None:
-        """Record outbound follow quality (W1-007). Never raises."""
+        """Record outbound follow and its future outcome. Never raises."""
         log = self._decision_log
-        if log is None:
-            return
-        try:
-            log.log(
-                domain="follow",
-                action="follow",
-                arm=str(source or ""),
-                reason=str(reason or REASON_QUALITY_OK),
-                context={
-                    "did": did,
-                    "handle": handle,
-                    "liked_count": int(liked_count or 0),
-                },
-            )
-        except Exception as exc:
-            logger.warning("follow decision_log failed: %s", exc)
+        if log is not None:
+            try:
+                log.log(
+                    domain="follow",
+                    action="follow",
+                    arm=str(source or ""),
+                    reason=str(reason or REASON_QUALITY_OK),
+                    context={
+                        "did": did,
+                        "handle": handle,
+                        "liked_count": int(liked_count or 0),
+                        "topic": topic,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("follow decision_log failed: %s", exc)
+        if self._outcomes is not None:
+            try:
+                self._outcomes.record(
+                    did,
+                    source=source,
+                    reason=reason,
+                    topic=topic,
+                )
+            except Exception as exc:
+                logger.warning("follow outcome record failed: %s", exc)
 
     async def run(self) -> None:
         """Fill up to ``max_follows_per_pass`` across suggestions then timeline."""
@@ -380,6 +399,7 @@ class FollowStrategyOrchestrator:
                     )
 
                     liked = ports.liked_count_for(profile.did)
+                    topic = infer_topic(profile.description or "", policy.topic_groups)
                     ok, reason = should_follow_user(
                         profile,
                         require_bio_keyword=policy.require_bio_keyword,
@@ -409,6 +429,7 @@ class FollowStrategyOrchestrator:
                                     did=profile.did,
                                     handle=profile.handle,
                                     liked_count=liked,
+                                    topic=topic,
                                 )
                                 followed += 1
                             try:
@@ -482,6 +503,7 @@ class FollowStrategyOrchestrator:
                         post.post.repost_count or 0
                     ) * 2
                     liked = ports.liked_count_for(full_profile.did)
+                    topic = infer_topic(full_profile.description or "", policy.topic_groups)
 
                     logger.info(
                         "🔍 Автор популярного поста: @%s", full_profile.handle
@@ -522,6 +544,7 @@ class FollowStrategyOrchestrator:
                                     did=full_profile.did,
                                     handle=full_profile.handle,
                                     liked_count=liked,
+                                    topic=topic,
                                 )
                                 followed += 1
                             try:

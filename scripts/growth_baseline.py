@@ -9,9 +9,16 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1] / "app"
+if APP_DIR.is_dir() and str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from follow_outcomes import FollowOutcomeTracker
 
 
 def collect(cwd: Path) -> dict:
@@ -107,6 +114,18 @@ def collect(cwd: Path) -> dict:
         out["follow_strategy"] = cfg.get("follow_strategy")
         out["llm_retro_dry_run"] = (cfg.get("llm_retro") or {}).get("dry_run")
         out["engagement_mode"] = cfg.get("engagement_mode")
+    outcomes_path = cwd / "follow_outcomes.json"
+    if outcomes_path.exists():
+        out["follow_outcomes"] = FollowOutcomeTracker(str(outcomes_path)).report()
+    cohort_path = cwd / "learning_followers_cohort.json"
+    if cohort_path.exists():
+        cohort = json.loads(cohort_path.read_text(encoding="utf-8"))
+        history = cohort.get("history") or []
+        out["follower_cohort"] = {
+            "updated_at": cohort.get("updated_at"),
+            "latest_complete": (history[-1].get("complete", True) if history else None),
+            "curr_size": (history[-1].get("curr_size") if history else None),
+        }
     return out
 
 

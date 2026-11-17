@@ -295,8 +295,9 @@ def apply_snapshot(
     ts: Optional[str] = None,
     *,
     sample_size: int = DEFAULT_SAMPLE_SIZE,
+    complete: bool = True,
 ) -> tuple[StateDict, ReportDict]:
-    """Apply a follower-id snapshot; return updated state + daily report fields.
+    """Apply a complete follower snapshot; skip classification when partial.
 
     Parameters
     ----------
@@ -324,6 +325,23 @@ def apply_snapshot(
 
     curr = to_id_set(current_dids, mode, hash_hex_len=hex_len)
     prev = set(st["prev"])
+    if not complete:
+        return st, {
+            "ts": stamp,
+            "mode": mode,
+            "complete": False,
+            "skipped": True,
+            "baseline": False,
+            "new": 0,
+            "returned": 0,
+            "churned": 0,
+            "curr_size": len(curr),
+            "prev_size": len(prev),
+            "net": 0,
+            "new_sample": [],
+            "returned_sample": [],
+            "churned_sample": [],
+        }
     ever_seen = set(st["ever_seen"])
     churned_hist = set(st["churned_history"])
 
@@ -336,6 +354,8 @@ def apply_snapshot(
         report: ReportDict = {
             "ts": stamp,
             "mode": mode,
+            "complete": True,
+            "skipped": False,
             "baseline": True,
             "new": 0,
             "returned": 0,
@@ -355,6 +375,7 @@ def apply_snapshot(
                 "returned": 0,
                 "churned": 0,
                 "curr_size": len(curr),
+                "complete": True,
                 "baseline": True,
             }
         )
@@ -382,6 +403,8 @@ def apply_snapshot(
     report = {
         "ts": stamp,
         "mode": mode,
+        "complete": True,
+        "skipped": False,
         "baseline": False,
         "new": len(new_ids),
         "returned": len(returned_ids),
@@ -402,6 +425,7 @@ def apply_snapshot(
             "returned": report["returned"],
             "churned": report["churned"],
             "curr_size": report["curr_size"],
+            "complete": True,
             "net": report["net"],
             "new_sample": report["new_sample"],
             "returned_sample": report["returned_sample"],
@@ -460,7 +484,7 @@ def parse_follower_analytics_config(
     except (TypeError, ValueError):
         every_n = DEFAULT_EVERY_N_CYCLES
     try:
-        max_pages = max(1, min(20, int(cfg.get("max_pages", DEFAULT_MAX_PAGES))))
+        max_pages = max(1, min(100, int(cfg.get("max_pages", DEFAULT_MAX_PAGES))))
     except (TypeError, ValueError):
         max_pages = DEFAULT_MAX_PAGES
     try:
@@ -526,6 +550,7 @@ class FollowerCohortTracker:
         ts: Optional[str] = None,
         *,
         sample_size: int = DEFAULT_SAMPLE_SIZE,
+        complete: bool = True,
         persist: bool = True,
     ) -> ReportDict:
         """Apply snapshot, update in-memory state, optionally persist."""
@@ -534,6 +559,7 @@ class FollowerCohortTracker:
             current_dids,
             ts,
             sample_size=sample_size,
+            complete=complete,
         )
         if persist:
             self.save()

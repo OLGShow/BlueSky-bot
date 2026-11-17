@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Sequence
 
+from content_authenticity import build_authenticity_prompt
+
 from .image_post import ThemePostHelper
 from .ports import ThemePostPorts
 
@@ -39,7 +41,7 @@ INSIGHT_AREAS: Sequence[str] = (
 )
 
 PREDICTION_AREAS: Sequence[str] = (
-    "AI development in 2025",
+    "AI development",
     "remote work evolution",
     "crypto market direction",
     "tech industry consolidation",
@@ -54,57 +56,53 @@ PREDICTION_AREAS: Sequence[str] = (
 
 def _build_insight_prompt(selected_area: str) -> str:
     return f"""
-            Create a personal insight post about: "{selected_area}"
-            
+            Create an observation-led insight post about: "{selected_area}"
+            {build_authenticity_prompt()}
+
             Requirements:
-            - Share authentic personal experience or observation
-            - Include specific example or story
-            - Provide actionable takeaway
-            - Use vulnerable, honest tone
-            - End with relatable question
+            - Offer a concrete observation without presenting it as the author's life story
+            - Use a clearly labeled hypothetical example when useful
+            - Provide one actionable takeaway
+            - Use a direct, reflective tone
+            - A question is optional, not a repeated template
             - 220-280 characters
-            - Feel authentic and human
-            
+
             Format as JSON: {{"post_text": "...", "hashtags": "..."}}
-            
-            Style: "After [X years/experience], I learned that {selected_area} is... [personal story/insight]. Wish someone told me this earlier. Anyone else experienced this? 💭"
             """
 
 
 def _build_insight_fallback(selected_area: str) -> Dict[str, str]:
     return {
         "post_text": (
-            f"💭 Personal insight: {selected_area} taught me more about "
-            "business than any book. Here's what I learned... What's your experience?"
+            f"💭 A useful lens on {selected_area}: notice which assumption "
+            "changes the decision, then test it on one small case. #insight"
         ),
-        "hashtags": "#insight #experience #lessons #personal",
+        "hashtags": "#insight #analysis #lessons",
     }
 
 
 def _build_prediction_prompt(selected_area: str) -> str:
     return f"""
-            Create a bold prediction post about: "{selected_area}"
-            
+            Create a specific, evidence-aware prediction about: "{selected_area}"
+            {build_authenticity_prompt()}
+
             Requirements:
-            - Make specific, bold prediction
-            - Provide reasoning and evidence
-            - Set timeline (6 months, 1 year, 2 years)
-            - Include potential consequences
-            - Ask for counter-arguments
+            - Set a future timeline relative to the supplied current date
+            - Explain the reasoning and uncertainty
+            - Include one concrete consequence
+            - Invite substantive counter-arguments without a canned slogan
             - 250-280 characters
-            - Use confident, analytical tone
-            
+            - Use a confident but calibrated analytical tone
+
             Format as JSON: {{"post_text": "...", "hashtags": "..."}}
-            
-            Style: "Prediction: By [timeline], {selected_area} will... [specific prediction]. Here's why: [reasoning]. This means [consequences]. Prove me wrong! 🔮"
             """
 
 
 def _build_prediction_fallback(selected_area: str) -> Dict[str, str]:
     return {
         "post_text": (
-            f"🔮 Bold prediction: {selected_area} will surprise everyone "
-            "in 2025. Here's my reasoning... What do you think?"
+            f"🔮 Over the next two years, {selected_area} may reward adaptable "
+            "workflows more than rigid plans. Which evidence would change your mind?"
         ),
         "hashtags": "#prediction #future #tech #analysis",
     }

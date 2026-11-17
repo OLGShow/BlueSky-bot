@@ -219,7 +219,7 @@ class TestViralHotTakeStrategy(unittest.TestCase):
         self.assertEqual(result.content_type, "viral_hot_take")
         self.assertIsNone(result.image_blob)
         self.assertIn("metaverse", result.text)
-        self.assertIn("#hottake", result.text)
+        self.assertIn("#analysis", result.text)
         self.assertEqual(viral.calls, 1)
         self.assertEqual(prompt.calls, [])
 

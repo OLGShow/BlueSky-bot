@@ -140,6 +140,25 @@ class TestApplySnapshotBaselineAndChurnReturn(unittest.TestCase):
             ["did:plc:alice", "did:plc:carol", "did:plc:dave"],
         )
 
+    def test_incomplete_snapshot_does_not_create_churn(self) -> None:
+        from follower_analytics import apply_snapshot, empty_state
+
+        state, _ = apply_snapshot(
+            empty_state(),
+            ["did:plc:alice", "did:plc:bob"],
+            ts="2026-10-27T10:00:00+00:00",
+        )
+        updated, report = apply_snapshot(
+            state,
+            ["did:plc:alice"],
+            ts="2026-10-27T11:00:00+00:00",
+            complete=False,
+        )
+        self.assertFalse(report["complete"])
+        self.assertTrue(report["skipped"])
+        self.assertEqual(0, report["churned"])
+        self.assertEqual(state, updated)
+
 
 class TestHashBucketMode(unittest.TestCase):
     def test_normalize_and_hash_did(self) -> None:

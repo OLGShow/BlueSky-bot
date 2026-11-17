@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ai_improvements import ContentQualityAnalyzer
+from content_authenticity import validate_authenticity
 from growth_engine import QualityGate
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ _EMOJI_RE = re.compile(
     r'\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF\U00002700-\U000027BF]'
 )
 
+STAGE_AUTHENTICITY = 'authenticity'
 STAGE_GATE = 'gate'
 STAGE_SCORE = 'score'
 STAGE_FULL = 'full'
@@ -83,6 +85,7 @@ class QualityContext:
     min_combined_score: Optional[float] = None
     required_engagement_triggers: Optional[int] = None
     require_hashtags: Optional[bool] = None
+    run_authenticity: bool = True
     run_gate: bool = True
     run_score: bool = True
 
@@ -190,6 +193,7 @@ class QualityPipeline:
                 if base.require_hashtags is None
                 else bool(base.require_hashtags)
             ),
+            run_authenticity=base.run_authenticity,
             run_gate=base.run_gate,
             run_score=base.run_score,
         )
@@ -219,6 +223,18 @@ class QualityPipeline:
         """Full staged evaluation (gate then score unless skipped in context)."""
         ctx = self._merge_context(context)
         text = text or ''
+
+        if ctx.run_authenticity:
+            issues = validate_authenticity(text, self._config)
+            if issues:
+                reason = ','.join(issues)
+                logger.warning("⚠️ Authenticity gate failed: %s", reason)
+                return QualityResult(
+                    ok=False,
+                    reason=reason,
+                    stage=STAGE_AUTHENTICITY,
+                    details={'authenticity_issues': issues},
+                )
 
         gate_ok: Optional[bool] = None
         gate_reason: Optional[str] = None
@@ -387,11 +403,11 @@ async def regenerate_until_quality(
     recent_posts: Optional[List[str]] = None,
     set_regen_mode: Optional[RegenModeSetter] = None,
 ) -> Tuple[Any, QualityResult]:
-    """Gate-fail regen loop, then one score pass (scheduled-post parity).
+    """Authenticity/gate regen loop, then one score pass.
 
-    - Gate failure → regenerate up to ``pipeline.max_regen`` (sets regen mode
-      around each ``regenerate`` call). Exhaustion → ``(None, last_result)``.
-    - Score failure after gate pass → **no** further regen; returns
+    - Authenticity or gate failure → regenerate up to ``pipeline.max_regen``.
+      Exhaustion → ``(None, last_result)``.
+    - Score failure after earlier stages pass → **no** further regen; returns
       ``(post, failing_result)`` with ``stage=score``.
     - Full pass → ``(post, ok_result)`` with ``stage=full``.
     """
@@ -408,10 +424,11 @@ async def regenerate_until_quality(
         if last.ok:
             return post, last
 
-        if last.stage == STAGE_GATE:
+        if last.stage in (STAGE_AUTHENTICITY, STAGE_GATE):
             regen_count += 1
             logger.warning(
-                "⚠️ Quality gate failed: %s (attempt %s/%s)",
+                "⚠️ Quality %s failed: %s (attempt %s/%s)",
+                last.stage,
                 last.reason,
                 regen_count,
                 max_regen,

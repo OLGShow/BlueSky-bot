@@ -8,7 +8,7 @@
     "_create_prediction_post": 0.1837782915264831
   },
   "bluesky_limits": {
-    "max_posts_per_day": 10,
+    "max_posts_per_day": 5,
     "max_interactions_per_cycle": 6,
     "post_interval_minutes": [
       60,
@@ -231,22 +231,30 @@
     "avoid_consecutive_posts_hours": 4,
     "weekend_strategy": "personal_content_focus"
   },
+  "content_authenticity": {
+    "enabled": true,
+    "block_stale_predictions": true,
+    "block_unsourced_statistics": true
+  },
+  "author_profile": {
+    "allow_personal_experience": false,
+    "facts": []
+  },
   "ai_prompt_improvements": {
     "viral_triggers": [
-      "Add controversial but thoughtful opinion",
-      "Include surprising statistics or facts",
+      "Add a controversial but thoughtful opinion",
+      "Reference verifiable data with a source",
       "Reference current events or trends",
-      "Share personal experience or insider knowledge",
-      "Ask provocative questions",
+      "Use verified author experience only when configured",
+      "Invite substantive discussion",
       "Challenge common assumptions",
-      "Make bold predictions"
+      "Make future-dated predictions with uncertainty"
     ],
     "engagement_boosters": [
-      "End with question to encourage responses",
-      "Use emotional language strategically",
-      "Include call-to-action for sharing",
-      "Reference popular culture or memes",
-      "Create sense of urgency or FOMO"
+      "Ask a specific question when it adds value",
+      "Use concrete reasoning and examples",
+      "Offer a useful takeaway",
+      "Reference relevant culture without forced memes"
     ]
   },
   "repost_tracking": {
@@ -397,12 +405,15 @@
   },
   "follower_analytics": {
     "enabled": true,
-    "every_n_cycles": 50,
-    "max_pages": 8,
+    "every_n_cycles": 10,
+    "max_pages": 100,
     "page_size": 100,
     "mode": "hash_bucket",
     "state_path": "learning_followers_cohort.json",
     "reports_dir": "reports"
+  },
+  "follow_outcomes": {
+    "state_path": "follow_outcomes.json"
   },
   "http_identity": {
     "rotate": "daily",

@@ -17,6 +17,8 @@ from __future__ import annotations
 import random
 from typing import Any, Dict, Mapping, Optional, Sequence
 
+from content_authenticity import build_authenticity_prompt
+
 from .image_post import ImagePostHelper
 from .ports import ViralPostsPorts
 
@@ -66,39 +68,38 @@ TRENDING_THEMES: Sequence[str] = (
 
 def _build_hot_take_prompt(selected_topic: str) -> str:
     return f"""
-            Create a controversial but thoughtful hot take about: "{selected_topic}"
-            
+            Create a contrarian but thoughtful opinion about: "{selected_topic}"
+            {build_authenticity_prompt()}
+
             Requirements:
-            - Be provocative but not offensive
-            - Include surprising statistics or facts
-            - Add personal experience or industry insight
-            - End with a question to encourage debate
-            - Use emotional language strategically
+            - Challenge one assumption without being offensive
+            - Give concrete reasoning instead of unsupported facts
+            - Use analysis, not fabricated personal experience
+            - A debate question is optional
             - 180-250 characters max
-            - Include 3-4 relevant hashtags
-            
+            - Include 2-4 relevant hashtags
+
             Format as JSON: {{"post_text": "...", "hashtags": "..."}}
-            
-            Example style: "Unpopular opinion: {selected_topic}. After 10 years in the industry, I've seen this pattern destroy more companies than market crashes. Here's why... What's your take? 🔥"
             """
 
 
 def _build_hot_take_fallback(selected_topic: str) -> Dict[str, str]:
     return {
         "post_text": (
-            f"🔥 Hot take: {selected_topic}. Change my mind! What's your experience?"
+            f"🔥 A contrarian view: {selected_topic}. The key trade-off is "
+            "whether the benefits survive real-world constraints. #tech"
         ),
-        "hashtags": "#hottake #controversial #tech #opinion",
+        "hashtags": "#analysis #tech #opinion",
     }
 
 
 def _build_trending_prompt(selected_theme: str) -> str:
     return f"""
             Create ONE concise social post about the current Bluesky topic: "{selected_theme}".
-            Tie it to tech, AI, creators, culture, or a concrete personal angle when possible —
-            avoid empty newsjacking ("X is trending" with no insight).
+            {build_authenticity_prompt()}
+            Tie it to tech, AI, creators, or culture without empty newsjacking.
             Return ONLY JSON with keys "post_text" and "hashtags".
-            post_text: 180-230 chars, concrete angle, one clear implication, one question at the end.
+            post_text: 180-230 chars, concrete angle, one clear implication.
             hashtags: 2-4 English tags starting with #.
             """
 

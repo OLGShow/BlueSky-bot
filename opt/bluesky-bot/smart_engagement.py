@@ -112,6 +112,11 @@ class SmartEngagementPorts:
     infer_topic: Optional[Callable[[str], str]] = None
     topic_multiplier: Optional[Callable[[str], float]] = None
     on_like_action: Optional[Callable[..., None]] = None
+    generate_reply: Optional[Callable[[str], Awaitable[str]]] = None
+    send_reply: Optional[Callable[[Any, str], Awaitable[bool]]] = None
+    replied_uris: Optional[MutableSet[str]] = None
+    can_reply: Optional[Callable[[], bool]] = None
+    on_reply: Optional[Callable[..., None]] = None
 
 
 @dataclass
@@ -286,10 +291,11 @@ class SmartEngagementOrchestrator:
 
                 topic: Optional[str] = None
                 effective = float(relevance_score)
-                if ports.topic_multiplier and ports.infer_topic:
+                if ports.infer_topic:
                     topic = ports.infer_topic(text)
+                if ports.topic_multiplier:
                     effective = float(relevance_score) * float(
-                        ports.topic_multiplier(topic)
+                        ports.topic_multiplier(topic or "_other")
                     )
 
                 author_handle = getattr(post.post.author, "handle", "unknown")
@@ -394,6 +400,40 @@ class SmartEngagementOrchestrator:
                             logger.info(
                                 "🛡️ Репост заблокирован policy: %s", policy_reason
                             )
+
+                    can_attempt_reply = (
+                        liked
+                        and not cfg.compliant_no_comments
+                        and comments_made < cfg.max_comments
+                        and effective >= cfg.comment_threshold
+                        and random.random() < cfg.comment_probability
+                        and post.post.uri not in (ports.replied_uris or set())
+                        and ports.generate_reply is not None
+                        and ports.send_reply is not None
+                        and (ports.can_reply is None or ports.can_reply())
+                    )
+                    if can_attempt_reply:
+                        reply_text = await ports.generate_reply(text)
+                        if reply_text:
+                            replied = await ports.send_reply(post, reply_text)
+                            if replied:
+                                comments_made += 1
+                                if ports.replied_uris is not None:
+                                    ports.replied_uris.add(post.post.uri)
+                                if ports.on_reply is not None:
+                                    try:
+                                        ports.on_reply(
+                                            uri=post.post.uri,
+                                            author_did=author_did,
+                                            topic=topic or "_other",
+                                            text=reply_text,
+                                        )
+                                    except Exception as reply_log_error:
+                                        logger.warning(
+                                            "reply outcome record failed: %s",
+                                            reply_log_error,
+                                        )
+                                await ports.sleep(random.uniform(5, 10))
 
                     if author_did:
                         ports.update_relationship(

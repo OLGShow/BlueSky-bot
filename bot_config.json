@@ -1,11 +1,11 @@
 {
   "post_strategies": {
-    "_create_quality_news_post": 0.15421260481205626,
-    "_create_quality_ai_insight": 0.1867454655842674,
-    "_create_trending_commentary": 0.15769190785984183,
-    "_create_personal_insight": 0.16424311167333996,
-    "_create_viral_hot_take": 0.1533580610047005,
-    "_create_prediction_post": 0.18374884906579392
+    "_create_quality_news_post": 0.15684387439766903,
+    "_create_quality_ai_insight": 0.18771272545992146,
+    "_create_trending_commentary": 0.15727103753111657,
+    "_create_personal_insight": 0.16690810286522134,
+    "_create_viral_hot_take": 0.15585204368917022,
+    "_create_prediction_post": 0.1754122160569013
   },
   "bluesky_limits": {
     "max_posts_per_day": 5,
@@ -53,11 +53,11 @@
     "repost_quantile": 0.9,
     "repost_min_threshold": 0.4,
     "repost_fallback_min_posts": 30,
-    "comment_threshold": 0.65,
+    "comment_threshold": 0.45,
     "repost_probability": 0.18,
-    "comment_probability": 0,
+    "comment_probability": 1.0,
     "max_reposts_per_cycle": 1,
-    "max_comments_per_cycle": 0,
+    "max_comments_per_cycle": 1,
     "timeline_page_limit": 100,
     "timeline_pages": 2,
     "repost_policy_filter": {
@@ -65,6 +65,12 @@
       "author_cooldown_posts": 3,
       "max_age_hours": 24
     }
+  },
+  "reply_engagement": {
+    "enabled": true,
+    "language": "en",
+    "max_replies_per_day": 3,
+    "state_path": "reply_engagement.json"
   },
   "relevance_settings": {
     "topic_groups": {
@@ -231,6 +237,10 @@
     "avoid_consecutive_posts_hours": 4,
     "weekend_strategy": "personal_content_focus"
   },
+  "content_style": {
+    "require_hashtags": false,
+    "max_hashtags": 2
+  },
   "content_authenticity": {
     "enabled": true,
     "block_stale_predictions": true,
@@ -337,7 +347,7 @@
     "warm_start_strength": 4,
     "deltas_max": 20,
     "state_path": "learning_state.json",
-    "followers_reward_weight": 0.1,
+    "followers_reward_weight": 0.0,
     "followers_scale": 5,
     "followers_state_path": "learning_followers.json"
   },
@@ -348,7 +358,7 @@
     "state_path": "learning_state_format.json"
   },
   "engagement_learning": {
-    "enabled": true,
+    "enabled": false,
     "max_arm_share_24h": 0.4,
     "epsilon": 0.1,
     "state_path": "learning_state_engagement.json",
@@ -385,7 +395,7 @@
     "limit": 15,
     "cache_minutes": 45,
     "use_for_posts": true,
-    "use_for_engagement": true,
+    "use_for_engagement": false,
     "deny_keywords": [],
     "allow_categories": [],
     "min_post_count": 0,
@@ -398,7 +408,12 @@
     "every_n_cycles": 2,
     "max_follows_per_pass": 3,
     "require_bio_keyword": false,
+    "require_topic_match": true,
     "min_likes_for_follow": 2,
+    "min_followers_count": 10,
+    "max_followers_count": 10000,
+    "min_posts_count": 10,
+    "max_following_ratio": 3.0,
     "timeline_min_engagement": 30,
     "suggestions_limit": 40,
     "timeline_limit": 30

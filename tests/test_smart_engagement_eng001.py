@@ -138,6 +138,69 @@ class TestSmartEngagement(unittest.TestCase):
         )
         self.assertEqual(liked, [])
 
+    def test_sends_substantive_reply_within_quota(self) -> None:
+        from smart_engagement import (
+            CallableRelevance,
+            CallableRepostPolicy,
+            SmartEngagementConfig,
+            SmartEngagementOrchestrator,
+            SmartEngagementPorts,
+        )
+
+        replies = []
+        outcomes = []
+
+        async def like(**kwargs) -> bool:
+            return True
+
+        async def generate(_text: str) -> str:
+            return "Which retry signal is most useful for Python API clients?"
+
+        async def send(post, text: str) -> bool:
+            replies.append((post.post.uri, text))
+            return True
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        ports = SmartEngagementPorts(
+            timeline=FakeTimeline([
+                _feed_item("at://p1", "How should Python APIs handle retries?")
+            ]),
+            relevance=CallableRelevance(lambda text, post: 0.8),
+            like=like,
+            repost=like,
+            repost_policy=CallableRepostPolicy(lambda *args: (False, "skip")),
+            update_relationship=lambda *args: None,
+            get_my_did=lambda: "did:me",
+            reposted_uris=set(),
+            recent_repost_authors=[],
+            set_trend_snippets=lambda snippets: None,
+            get_session_likes=lambda: 1,
+            bump_errors=lambda: None,
+            sleep=no_sleep,
+            generate_reply=generate,
+            send_reply=send,
+            replied_uris=set(),
+            can_reply=lambda: True,
+            on_reply=lambda **kwargs: outcomes.append(kwargs),
+            infer_topic=lambda text: "climate",
+        )
+        config = SmartEngagementConfig(
+            like_threshold=0.2,
+            comment_threshold=0.5,
+            comment_probability=1.0,
+            max_comments=1,
+            compliant_no_comments=False,
+            max_reposts=0,
+            timeline_pages=1,
+        )
+        asyncio.run(SmartEngagementOrchestrator(ports).run(config))
+        self.assertEqual(1, len(replies))
+        self.assertEqual("at://p1", replies[0][0])
+        self.assertEqual("at://p1", outcomes[0]["uri"])
+        self.assertEqual("climate", outcomes[0]["topic"])
+
 
 if __name__ == "__main__":
     unittest.main()

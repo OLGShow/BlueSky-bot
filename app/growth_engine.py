@@ -100,18 +100,19 @@ class QualityGate:
 
 AB_FORMATS = {
     'format_a': {
-        'name': '3 bullets + takeaway + question',
+        'name': '3 observations + takeaway',
         'prompt_suffix': (
-            '\n\nFormat: exactly 3 bullet points (use bullet chars), '
-            'then one line "Takeaway:" with a concise insight, '
-            'then end with an engaging question.'
+            '\n\nFormat: exactly 3 concise bullet points with distinct observations, '
+            'then one line "Takeaway:" with a useful conclusion. '
+            'Do not add a question or call to action unless it is necessary.'
         ),
     },
     'format_b': {
-        'name': 'short argument + question',
+        'name': 'argument + concrete example',
         'prompt_suffix': (
-            '\n\nFormat: one short paragraph (2-3 sentences) making a clear argument, '
-            'then end with a thought-provoking question on a new line.'
+            '\n\nFormat: one short paragraph (2-3 sentences) making a clear argument '
+            'with a concrete, clearly labeled example. '
+            'Do not force a question, generic hashtag list, or call to action.'
         ),
     },
 }

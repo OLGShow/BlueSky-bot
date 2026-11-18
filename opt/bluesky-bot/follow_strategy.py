@@ -110,7 +110,12 @@ class FollowPolicy:
     every_n_cycles: int = 2
     max_follows_per_pass: int = 3
     require_bio_keyword: bool = False
+    require_topic_match: bool = False
     min_likes_for_follow: int = 2
+    min_followers_count: int = 0
+    max_followers_count: int = 100000
+    min_posts_count: int = 3
+    max_following_ratio: float = 5.0
     timeline_min_engagement: int = 30
     suggestions_limit: int = 40
     timeline_limit: int = 30
@@ -125,7 +130,12 @@ class FollowPolicy:
             every_n_cycles=max(1, int(raw.get("every_n_cycles", 2))),
             max_follows_per_pass=max(1, int(raw.get("max_follows_per_pass", 3))),
             require_bio_keyword=bool(raw.get("require_bio_keyword", False)),
+            require_topic_match=bool(raw.get("require_topic_match", False)),
             min_likes_for_follow=max(1, int(raw.get("min_likes_for_follow", 2))),
+            min_followers_count=max(0, int(raw.get("min_followers_count", 0))),
+            max_followers_count=max(1, int(raw.get("max_followers_count", 100000))),
+            min_posts_count=max(1, int(raw.get("min_posts_count", 3))),
+            max_following_ratio=max(0.1, float(raw.get("max_following_ratio", 5.0))),
             timeline_min_engagement=max(
                 0, int(raw.get("timeline_min_engagement", 30))
             ),
@@ -142,6 +152,10 @@ def should_follow_user(
     require_bio_keyword: bool = False,
     liked_count: int = 0,
     min_likes_for_follow: int = 2,
+    min_followers_count: int = 0,
+    max_followers_count: int = 100000,
+    min_posts_count: int = 3,
+    max_following_ratio: float = 5.0,
 ) -> Tuple[bool, str]:
     """Heuristic: quality filters + optional bio keywords / prior likes.
 
@@ -172,24 +186,23 @@ def should_follow_user(
             require_bio_keyword,
         )
 
-        if followers_count > 100000:
+        if not min_followers_count <= followers_count <= max_followers_count:
             logger.info(
-                "      ❌ Слишком популярный пользователь (%s подписчиков)",
+                "      ❌ Подписчики вне целевого диапазона: %s (нужно %s..%s)",
                 followers_count,
+                min_followers_count,
+                max_followers_count,
             )
             return False, REASON_REJECTED
-        if following_count > followers_count * 5 and followers_count > 0:
+        if following_count > followers_count * max_following_ratio and followers_count > 0:
             logger.info(
                 "      ❌ Подозрительное соотношение подписок (%s vs %s)",
                 following_count,
                 followers_count,
             )
             return False, REASON_REJECTED
-        if posts_count < 3:
+        if posts_count < min_posts_count:
             logger.info("      ❌ Низкая активность (%s постов)", posts_count)
-            return False, REASON_REJECTED
-        if posts_count == 0 and followers_count == 0 and following_count == 0:
-            logger.info("      ❌ Совершенно новый аккаунт без активности")
             return False, REASON_REJECTED
 
         has_keyword = keyword_score >= 1
@@ -206,7 +219,6 @@ def should_follow_user(
                 f"need keyword or >={min_likes_for_follow} likes)"
             )
         else:
-            # Quality gates alone — growth mode (C soft)
             result, reason = True, REASON_QUALITY_OK
             detail = "quality_ok (bio keyword not required)"
 
@@ -405,7 +417,13 @@ class FollowStrategyOrchestrator:
                         require_bio_keyword=policy.require_bio_keyword,
                         liked_count=liked,
                         min_likes_for_follow=policy.min_likes_for_follow,
+                        min_followers_count=policy.min_followers_count,
+                        max_followers_count=policy.max_followers_count,
+                        min_posts_count=policy.min_posts_count,
+                        max_following_ratio=policy.max_following_ratio,
                     )
+                    if ok and policy.require_topic_match and topic == "_other":
+                        ok, reason = False, "off_topic"
                     logger.info(
                         "    Решение: %s",
                         "✅ Подписаться" if ok else "❌ Пропустить",
@@ -518,7 +536,13 @@ class FollowStrategyOrchestrator:
                         require_bio_keyword=policy.require_bio_keyword,
                         liked_count=liked,
                         min_likes_for_follow=policy.min_likes_for_follow,
+                        min_followers_count=policy.min_followers_count,
+                        max_followers_count=policy.max_followers_count,
+                        min_posts_count=policy.min_posts_count,
+                        max_following_ratio=policy.max_following_ratio,
                     )
+                    if quality_ok and policy.require_topic_match and topic == "_other":
+                        quality_ok, reason = False, "off_topic"
                     if (
                         quality_ok
                         and followers > 10

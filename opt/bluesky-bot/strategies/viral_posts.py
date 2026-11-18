@@ -77,7 +77,7 @@ def _build_hot_take_prompt(selected_topic: str) -> str:
             - Use analysis, not fabricated personal experience
             - A debate question is optional
             - 180-250 characters max
-            - Include 2-4 relevant hashtags
+            - Use no hashtag or at most 2 specific hashtags; avoid generic hashtag lists
 
             Format as JSON: {{"post_text": "...", "hashtags": "..."}}
             """
@@ -100,7 +100,7 @@ def _build_trending_prompt(selected_theme: str) -> str:
             Tie it to tech, AI, creators, or culture without empty newsjacking.
             Return ONLY JSON with keys "post_text" and "hashtags".
             post_text: 180-230 chars, concrete angle, one clear implication.
-            hashtags: 2-4 English tags starting with #.
+            hashtags: empty or at most 2 specific English tags starting with #.
             """
 
 

@@ -69,6 +69,7 @@ PYFILES=(
     policy_learner.py
     quality_pipeline.py
     relevance_scoring.py
+    reply_engagement.py
     resilience_service.py
     rss_content.py
     schedule_windows.py

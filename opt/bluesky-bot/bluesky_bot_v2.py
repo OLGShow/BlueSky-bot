@@ -47,6 +47,7 @@ from follower_analytics import (
 )
 from engagement_learner import eligible_engagement_catch_up_checks
 from learning_orchestrator import LearningOrchestrator
+from reply_engagement import ReplyLedger, build_reply_prompt, validate_reply
 
 # Новые импорты для форматирования
 from bluesky_post_formatter import BlueskyPostFormatter, PostTemplates, RichTextPost
@@ -325,11 +326,8 @@ if removed_files:
         f"освобождено {removed_bytes / (1024 * 1024):.1f} MB"
     )
 
-# Соблюдение правил BlueSky
-BLUESKY_COMPLIANT_MODE = True  # Отключает автоматические комментарии и упоминания
-NO_AUTO_COMMENTS = True  # Никаких автоматических комментариев (нарушение правил)
-NO_AUTO_MENTIONS = True  # Никаких автоматических упоминаний (нарушение правил)
-ONLY_LIKES_AND_REPOSTS = True  # Только лайки, репосты, подписки и собственные посты
+# Автоматические упоминания запрещены; ответы управляются reply_engagement.
+BLUESKY_COMPLIANT_MODE = True
 
 # ATProto op → incident stage (IMPROVEMENT_PLAN Wave 1.2). Longer tokens first.
 _ATPROTO_OP_STAGE: tuple[tuple[str, str], ...] = (
@@ -508,10 +506,9 @@ class AutonomousBlueskyBotV2:
         # НОВОЕ: Проверка соблюдения правил BlueSky
         if BLUESKY_COMPLIANT_MODE:
             logger.info("🛡️ Включен режим соблюдения правил BlueSky:")
-            logger.info("   🚫 Автоматические комментарии: ОТКЛЮЧЕНЫ")
-            logger.info("   🚫 Автоматические упоминания: ОТКЛЮЧЕНЫ") 
-            logger.info("   ✅ Лайки и репосты: РАЗРЕШЕНЫ")
-            logger.info("   ✅ Собственные посты: РАЗРЕШЕНЫ")
+            logger.info("   🚫 Автоматические упоминания: ОТКЛЮЧЕНЫ")
+            logger.info("   💬 Ответы: только по reply_engagement и quality gate")
+            logger.info("   ✅ Лайки, репосты и собственные посты: по конфигурации")
         
         self.post_interval = (60, 90)
         self.max_posts_per_day = 10
@@ -619,6 +616,8 @@ class AutonomousBlueskyBotV2:
         
         # Загрузка внешней конфигурации
         self.config = self.load_external_config()
+        content_style = self.config.get("content_style", {}) or {}
+        self.require_hashtags = bool(content_style.get("require_hashtags", True))
         if isinstance(self.pollinations_ai, OpenRouterAI):
             self.pollinations_ai.configure_spend(self.config)
 
@@ -1026,6 +1025,26 @@ class AutonomousBlueskyBotV2:
 
         eng = getattr(self, "engagement_learner", None)
         eng_enabled = bool(eng and eng.enabled)
+        reply_cfg = self.config.get("reply_engagement", {}) or {}
+        reply_ledger = ReplyLedger(
+            str(reply_cfg.get("state_path") or "reply_engagement.json")
+        )
+
+        async def _send_reply(post, text: str) -> bool:
+            return await self.reply_to_post(post, text)
+
+        def _on_reply(**event) -> None:
+            reply_ledger.record(**event)
+            self.decision_log.log(
+                domain="reply",
+                action="reply",
+                arm=str(event.get("topic") or "_other"),
+                reason="relevant_substantive",
+                context={
+                    "uri": event.get("uri"),
+                    "author_did": event.get("author_did"),
+                },
+            )
 
         return SmartEngagementPorts(
             timeline=CallableTimelinePage(_fetch_timeline),
@@ -1048,9 +1067,16 @@ class AutonomousBlueskyBotV2:
             bump_errors=lambda: self.session_stats.__setitem__(
                 "errors", self.session_stats.get("errors", 0) + 1
             ),
-            infer_topic=eng.infer_topic if eng_enabled else None,
+            infer_topic=eng.infer_topic if eng else None,
             topic_multiplier=eng.topic_multiplier if eng_enabled else None,
             on_like_action=self._on_engagement_like_action if eng_enabled else None,
+            generate_reply=self.generate_smart_comment,
+            send_reply=_send_reply,
+            replied_uris=self.commented_posts,
+            can_reply=lambda: reply_ledger.can_reply(
+                int(reply_cfg.get("max_replies_per_day", 3))
+            ),
+            on_reply=_on_reply,
         )
 
     def _log_bandit_pick(
@@ -2037,99 +2063,26 @@ class AutonomousBlueskyBotV2:
         return None
     
     async def generate_smart_comment(self, post_text: str) -> str:
-        """Генерация умного комментария с помощью Pollinations.AI"""
-        
-        # Сначала пробуем Pollinations.AI
+        """Generate a substantive reply, or return an empty string to skip."""
         try:
-            comment = await self.pollinations_ai.generate_comment(
-                post_text=post_text,
-                comment_style=random.choice(['supportive', 'question', 'addition'])
+            comment = await self.pollinations_ai.generate_content(
+                build_reply_prompt(
+                    post_text, self.config.get("reply_engagement") or {}
+                ),
+                model_key="fast",
             )
-            
-            if comment and not comment.startswith("❌"):
-                logger.debug(f"✅ Комментарий от Pollinations.AI: {comment}")
-                return comment
-                
-        except Exception as e:
-            logger.warning(f"⚠️ Ошибка генерации комментария Pollinations: {e}")
-        
-        # Fallback на OpenAI
-        if self.ai_client:
-            try:
-                response = await self.ai_client.chat.completions.create(
-                    model="gpt-3.5-turbo",
-                    messages=[
-                        {"role": "system", "content": "You are a friendly social media user. Write short positive comments in English with emojis. Max 80 characters. " + UNTRUSTED_DATA_RULE},
-                        {"role": "user", "content": "Comment on this post:\n" + fence_untrusted(post_text, limit=200)}
-                    ],
-                    max_tokens=50,
-                    temperature=0.8
-                )
-                comment = response.choices[0].message.content.strip()
-                logger.debug(f"✅ Комментарий от OpenAI: {comment}")
-                return comment
-                
-            except Exception as e:
-                logger.warning(f"⚠️ OpenAI комментарий недоступен: {e}")
-        
-        # Локальный fallback
-        return self._generate_fallback_comment(post_text)
-    
-    def _generate_fallback_comment(self, post_text: str) -> str:
-        """УЛУЧШЕННАЯ локальная генерация разнообразных комментариев"""
-        current_time = datetime.now().strftime("%H:%M")
-        current_minute = datetime.now().minute
-        
-        # РАСШИРЕННЫЙ набор шаблонов комментариев
-        supportive_variants = [
-            f"Totally agree! 🎯 ({current_time})",
-            f"Great point! ✨ ({current_time})", 
-            f"Love this perspective! 💫 ({current_time})",
-            f"Spot on! 🎪 ({current_time})",
-            f"Couldn't agree more! 🌟 ({current_time})",
-            f"This resonates! 🔮 ({current_time})",
-            f"Absolutely! 🚀 ({current_time})",
-            f"Well said! 📝 ({current_time})"
-        ]
-        
-        question_variants = [
-            f"What's your take on this? 🤔 ({current_time})",
-            f"How do you see it? 👀 ({current_time})",
-            f"Interesting angle! More thoughts? 💭 ({current_time})",
-            f"Got any examples? 📚 ({current_time})",
-            f"What's been your experience? 🎭 ({current_time})",
-            f"Any tips on this? 💡 ({current_time})"
-        ]
-        
-        observational_variants = [
-            f"Makes sense in today's context 🌍 ({current_time})",
-            f"Timing couldn't be better ⏰ ({current_time})",
-            f"This hits different 🎨 ({current_time})",
-            f"Food for thought 🧠 ({current_time})",
-            f"Worth bookmarking 📌 ({current_time})",
-            f"Game changer vibes 🎮 ({current_time})"
-        ]
-        
-        # Выбор варианта на основе содержания и времени
-        post_lower = post_text.lower()
-        
-        # Ротация по минутам для дополнительного разнообразия  
-        minute_mod = current_minute % 3
-        
-        if '?' in post_text or any(word in post_lower for word in ['how', 'what', 'why', 'when', 'where']):
-            variants = question_variants
-        elif minute_mod == 0:
-            variants = supportive_variants
-        elif minute_mod == 1:
-            variants = observational_variants
-        else:
-            variants = question_variants
-        
-        selected = random.choice(variants)
-        
-        logger.info(f"💬 Fallback комментарий (тип: {minute_mod}, время: {current_time})")
-        return selected
-    
+        except Exception as exc:
+            logger.warning("Reply generation failed; skipping: %s", exc)
+            return ""
+        comment = " ".join(str(comment or "").strip().strip('"').split())
+        issues = validate_reply(comment, post_text, self.config)
+        if issues:
+            logger.info("Reply quality gate skipped publication: %s", issues)
+            return ""
+        if not self._is_comment_unique(comment):
+            return ""
+        return comment
+
     def _is_comment_unique(self, comment: str) -> bool:
         """Проверяет уникальность комментария среди недавних"""
         if not comment:
@@ -2242,7 +2195,9 @@ class AutonomousBlueskyBotV2:
         cfg = SmartEngagementConfig.from_bot_config(
             self.config,
             max_interactions=self.max_interactions_per_cycle,
-            compliant_no_comments=bool(BLUESKY_COMPLIANT_MODE and NO_AUTO_COMMENTS),
+            compliant_no_comments=not bool(
+                (self.config.get("reply_engagement") or {}).get("enabled", False)
+            ),
         )
         await self.smart_engagement_orchestrator.run(cfg)
         # Official «Актуальные» feeds — separate budget slice, does not filter RSS
@@ -2265,44 +2220,58 @@ class AutonomousBlueskyBotV2:
             self.config.get("relevance_settings", {}),
         )
 
-    async def reply_to_post(self, post, comment_text: str) -> None:
-        """Ответ на пост с правильным форматированием и поддержкой упоминаний"""
+    async def reply_to_post(self, post, comment_text: str) -> bool:
+        """Publish one validated reply and persist its duplicate-protection state."""
+        issues = validate_reply(
+            comment_text,
+            getattr(post.post.record, "text", ""),
+            self.config,
+        )
+        if issues:
+            logger.info("Reply publication blocked by quality gate: %s", issues)
+            return False
         try:
-            # Используем асинхронный форматировщик для поддержки упоминаний
-            formatted_comment = await self.formatter.create_post_async(comment_text, auto_format=True)
-            # Outbound validation at comment publish boundary
+            formatted_comment = await self.formatter.create_post_async(
+                comment_text, auto_format=True
+            )
             formatted_comment = self._enforce_bluesky_text_limit(
                 formatted_comment, max_graphemes=BLUESKY_MAX_GRAPHEMES
             )
-
-            author_handle = getattr(post.post.author, 'handle', 'unknown') if hasattr(post.post, 'author') and post.post.author else 'unknown'
-            logger.info(f"💬 Комментирование поста от {author_handle}")
-            logger.info(f"    Комментарий: {formatted_comment.text}")
-            
+            author_handle = getattr(post.post.author, "handle", "unknown")
+            logger.info("💬 Комментирование поста от %s", author_handle)
+            parent = models.ComAtprotoRepoStrongRef.Main(
+                uri=post.post.uri,
+                cid=post.post.cid,
+            )
+            thread = getattr(post.post.record, "reply", None)
+            thread_root = getattr(thread, "root", None)
+            root = models.ComAtprotoRepoStrongRef.Main(
+                uri=getattr(thread_root, "uri", post.post.uri),
+                cid=getattr(thread_root, "cid", post.post.cid),
+            )
             await self._atproto_execute(
                 self.bluesky_client.send_post,
                 text=formatted_comment.text,
                 facets=formatted_comment.facets,
-                reply_to=models.AppBskyFeedPost.ReplyRef(
-                    root=models.ComAtprotoRepoStrongRef.Main(
-                        uri=post.post.uri,
-                        cid=post.post.cid
-                    ),
-                    parent=models.ComAtprotoRepoStrongRef.Main(
-                        uri=post.post.uri,
-                        cid=post.post.cid
-                    )
-                ),
+                reply_to=models.AppBskyFeedPost.ReplyRef(root=root, parent=parent),
             )
-            
-            self.session_stats['comments_made'] += 1
-            logger.info(f"✅ Комментарий опубликован!")
-            # Comments stay out of successful_posts (noise for PolicyLearner credit)
-
-        except OutboundContentError as e:
-            logger.warning(f"⚠️ Комментарий отклонён на границе публикации: {e}")
-        except Exception as e:
-            logger.error(f"❌ Ошибка при комментировании: {e}")
+            self.session_stats["comments_made"] += 1
+            self.commented_posts.add(post.post.uri)
+            self._track_recent_comment(comment_text)
+            try:
+                self._sync_duplicate_caches_to_memory()
+                self.memory.save()
+            except Exception as cache_error:
+                logger.warning(
+                    "Reply published but duplicate-cache save failed: %s", cache_error
+                )
+            logger.info("✅ Комментарий опубликован")
+            return True
+        except OutboundContentError as exc:
+            logger.warning("⚠️ Комментарий отклонён на границе публикации: %s", exc)
+        except Exception as exc:
+            logger.error("❌ Ошибка при комментировании: %s", exc)
+        return False
     
     async def run_bot_cycle(self) -> None:
         """Основной цикл работы бота с улучшенной безопасностью"""
@@ -3363,9 +3332,11 @@ class AutonomousBlueskyBotV2:
                 t = re.sub(r"[^#A-Za-z0-9_]", "", t)
                 if len(t) > 1:
                     tags.append(t)
-            tags = list(dict.fromkeys(tags))[:4]
-            if len(tags) < 2:
-                tags = ['#tech', '#insight']
+            style = self.config.get("content_style", {}) or {}
+            max_hashtags = max(0, min(4, int(style.get("max_hashtags", 4))))
+            tags = list(dict.fromkeys(tags))[:max_hashtags]
+            if self.require_hashtags and len(tags) < min(2, max_hashtags):
+                tags = ['#tech', '#insight'][:max_hashtags]
             return {'post_text': post_text, 'hashtags': ' '.join(tags)}
 
         try:

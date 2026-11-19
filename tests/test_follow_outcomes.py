@@ -12,7 +12,7 @@ APP_DIR = ROOT / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from follow_outcomes import FollowOutcomeTracker
+from follow_outcomes import FollowOutcomeTracker  # noqa: E402
 
 
 class FollowOutcomeTrackerTest(unittest.TestCase):
@@ -76,6 +76,27 @@ class FollowOutcomeTrackerTest(unittest.TestCase):
         self.assertEqual(2, report["follow_back_48h"]["matured"])
         self.assertEqual(0.5, report["follow_back_48h"]["rate"])
         self.assertEqual(1, report["by_source"]["search"]["follow_back_48h"]["matured"])
+
+    def test_30d_retention_excludes_unconverted_and_immature_events(self) -> None:
+        tracker = FollowOutcomeTracker(self.path)
+        for did in ("retained", "churned", "immature", "not-converted"):
+            tracker.record(
+                f"did:{did}",
+                source="search",
+                reason="relevant",
+                followed_at=(self.now - timedelta(days=60)).isoformat(),
+            )
+        tracker.events[0]["follow_back_at"] = (self.now - timedelta(days=40)).isoformat()
+        tracker.events[1]["follow_back_at"] = (self.now - timedelta(days=40)).isoformat()
+        tracker.events[1]["unfollowed_at"] = (self.now - timedelta(days=30)).isoformat()
+        tracker.events[2]["follow_back_at"] = (self.now - timedelta(days=10)).isoformat()
+
+        report = tracker.report(now=self.now)
+
+        self.assertEqual(2, report["retained_30d"]["matured"])
+        self.assertEqual(1, report["retained_30d"]["retained"])
+        self.assertEqual(0.5, report["retained_30d"]["rate"])
+        self.assertEqual(1, report["by_source"]["search"]["retained_30d"]["retained"])
 
     def test_daily_report_is_valid_json(self) -> None:
         tracker = FollowOutcomeTracker(self.path)

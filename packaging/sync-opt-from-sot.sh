@@ -56,6 +56,7 @@ PYFILES=(
     heartbeat_monitor.py
     media_service.py
     post_strategies.py
+    post_performance.py
     publish_orchestrator.py
     publish_ports.py
     http_session.py

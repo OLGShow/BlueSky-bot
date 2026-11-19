@@ -40,6 +40,11 @@ from policy_learner import (
 )
 from follower_tracker import delta_between
 from follow_outcomes import FollowOutcomeTracker
+from post_performance import (
+    checkpoint_for_delay,
+    due_metric_checkpoint,
+    record_metric_snapshot,
+)
 from follower_analytics import (
     FollowerCohortTracker,
     parse_follower_analytics_config,
@@ -426,6 +431,9 @@ class AutonomousBlueskyBotV2:
         
         # Клиенты для BlueSky
         self.bluesky_client = AsyncClient()
+        self.public_bluesky_client = AsyncClient(
+            base_url="https://public.api.bsky.app"
+        )
         self.authenticated = False
         self.session_store = SessionStore(
             path=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session.json')
@@ -980,7 +988,7 @@ class AutonomousBlueskyBotV2:
 
         async def _get_profile(did: str):
             async def _inner():
-                return await self.bluesky_client.app.bsky.actor.get_profile(
+                return await self.public_bluesky_client.app.bsky.actor.get_profile(
                     params={"actor": did}
                 )
 
@@ -1165,15 +1173,23 @@ class AutonomousBlueskyBotV2:
     def _build_auth_ports(self) -> AuthPorts:
         """Composition-root wiring: bot attrs → AuthPorts (no service→bot)."""
 
-        async def _restore_login(session: str):
-            return await self._atproto_execute(
-                self.bluesky_client.login, session_string=session
+        async def _login(*args, **kwargs):
+            kwargs["fetch_bsky_profile"] = False
+            await self._atproto_execute(
+                self.bluesky_client.login, *args, **kwargs
             )
+            profile = await self._atproto_execute(
+                self.public_bluesky_client.app.bsky.actor.get_profile,
+                params={"actor": self.handle},
+            )
+            self.bluesky_client.me = profile
+            return profile
+
+        async def _restore_login(session: str):
+            return await _login(session_string=session)
 
         async def _credential_login():
-            return await self._atproto_execute(
-                self.bluesky_client.login, self.handle, self.password
-            )
+            return await _login(self.handle, self.password)
 
         return AuthPorts(
             ensure_http=self._ensure_http_session,
@@ -2418,109 +2434,102 @@ class AutonomousBlueskyBotV2:
     # ДОБАВЛЯЕМ НЕДОСТАЮЩИЕ МЕТОДЫ ДЛЯ ПОЛНОЙ АВТОНОМНОСТИ
     
     async def analyze_post_performance(self, post_uri: str) -> Dict:
-        """УЛУЧШЕННЫЙ анализ эффективности поста с детальным логированием"""
+        """Fetch public post counters; distinguish an API failure from zero engagement."""
         try:
-            # Получаем информацию о посте (RETRY-003)
             post_info = await self._atproto_execute(
-                self.bluesky_client.get_post_thread, uri=post_uri
+                self.public_bluesky_client.get_post_thread, uri=post_uri
             )
-            
             engagement = {
                 'likes': post_info.thread.post.like_count or 0,
                 'reposts': post_info.thread.post.repost_count or 0,
                 'replies': post_info.thread.post.reply_count or 0,
-                'engagement_rate': 0
+                'engagement_rate': 0,
+                'available': True,
             }
-            
-            total_engagement = sum([engagement['likes'], engagement['reposts'], engagement['replies']])
-            engagement['engagement_rate'] = total_engagement
-            
-            logger.info(f"📊 Метрики поста {post_uri[-8:]}...")
-            logger.info(f"   ❤️ Лайки: {engagement['likes']}")
-            logger.info(f"   🔄 Репосты: {engagement['reposts']}")
-            logger.info(f"   💬 Комментарии: {engagement['replies']}")
-            logger.info(f"   📈 Общая вовлеченность: {engagement['engagement_rate']}")
-            
+            engagement['engagement_rate'] = sum(
+                engagement[key] for key in ('likes', 'reposts', 'replies')
+            )
+            logger.info(
+                "📊 Метрики поста %s: likes=%s reposts=%s replies=%s",
+                post_uri[-8:],
+                engagement['likes'],
+                engagement['reposts'],
+                engagement['replies'],
+            )
             return engagement
         except Exception as e:
-            # ИСПРАВЛЕНО: Проверяем тип ошибки для правильного логирования
             error_str = str(e)
             if "NotFound" in error_str or "Post not found" in error_str or "400" in error_str:
                 logger.info(f"⚠️ Пост {post_uri[-8:]}... больше не существует (удален или недоступен)")
-            elif "Response(success=False" in error_str and "400" in error_str:
-                logger.info(f"⚠️ Пост {post_uri[-8:]}... недоступен (возможно удален)")
             else:
-                logger.error(f"❌ Серьезная ошибка анализа поста {post_uri[-8:]}...: {error_str[:100]}")
-            return {'likes': 0, 'reposts': 0, 'replies': 0, 'engagement_rate': 0}
+                logger.error(f"❌ Ошибка анализа поста {post_uri[-8:]}...: {error_str[:100]}")
+            return {
+                'likes': 0,
+                'reposts': 0,
+                'replies': 0,
+                'engagement_rate': 0,
+                'available': False,
+            }
 
     async def update_posts_with_real_metrics(self) -> None:
-        """НОВОЕ: Обновляет посты реальными метриками для обучения"""
+        """Refresh recent counters and fill due 24h/7d snapshots."""
         logger.info("📊 Обновление постов реальными метриками...")
-        
-        # ИСПРАВЛЕНО: Берем только недавние посты (последние 10) для уменьшения нагрузки
         recent_posts = [p for p in self.memory.successful_posts[-10:] if p.get('uri')]
-        
         if not recent_posts:
             logger.info("⚠️ Нет постов с URI для анализа метрик")
             return
-        
+
+        now = datetime.now(timezone.utc)
         updated_count = 0
         skipped_count = 0
-        
         for post in recent_posts:
-            if not post.get('uri'):
-                continue
-                
-            # НОВОЕ: Пропускаем посты старше 24 часов (они могли быть удалены)
+            checkpoint = due_metric_checkpoint(post, now)
             try:
                 if 'timestamp' in post:
-                    post_time = datetime.fromisoformat(post['timestamp']) if isinstance(post['timestamp'], str) else post['timestamp']
-                    age_hours = (datetime.now() - post_time).total_seconds() / 3600
-                    if age_hours > 24:
-                        logger.info(f"⏳ Пропуск старого поста ({age_hours:.1f}ч): {post['uri'][-8:]}...")
+                    post_time = datetime.fromisoformat(
+                        str(post['timestamp']).replace('Z', '+00:00')
+                    )
+                    if post_time.tzinfo is None:
+                        post_time = post_time.replace(tzinfo=timezone.utc)
+                    age_hours = (now - post_time).total_seconds() / 3600
+                    if age_hours >= 24 and checkpoint is None:
                         skipped_count += 1
                         continue
-            except Exception:
-                pass  # Если не можем определить возраст, все равно пробуем
-                
+            except (TypeError, ValueError):
+                pass
+
             try:
-                # Получаем реальные метрики
                 metrics = await self.analyze_post_performance(post['uri'])
-                
-                # Обновляем пост реальными данными только если метрики получены
-                if metrics['engagement_rate'] > 0 or any(metrics.values()):
-                    post['likes'] = metrics['likes']
-                    post['reposts'] = metrics['reposts']
-                    post['replies'] = metrics['replies']
-                    post['final_engagement'] = metrics['engagement_rate']
-                    post['metrics_updated'] = datetime.now().isoformat()
-                    updated_count += 1
-                else:
+                if not metrics.get('available', True):
                     skipped_count += 1
-                
-                # Пауза между запросами
+                    continue
+                if checkpoint:
+                    record_metric_snapshot(post, checkpoint, metrics, observed_at=now)
+                post['likes'] = metrics['likes']
+                post['reposts'] = metrics['reposts']
+                post['replies'] = metrics['replies']
+                post['final_engagement'] = metrics['engagement_rate']
+                post['metrics_updated'] = now.isoformat()
+                updated_count += 1
                 await asyncio.sleep(1)
-                
             except Exception as e:
                 error_str = str(e)
                 if "NotFound" not in error_str:
                     logger.warning(f"⚠️ Не удалось обновить метрики поста: {error_str[:80]}...")
                 skipped_count += 1
-                continue
-        
+
         logger.info(f"✅ Обновлено метрик для {updated_count} постов, пропущено {skipped_count}")
-        
-        # Сохраняем обновленную память
-        self.memory.save()
+        if updated_count:
+            self.memory.save()
     
     async def refresh_followers_count(self) -> Optional[int]:
         """Fetch own followers_count, record snapshot, return count."""
         handle = (self.handle or "").strip()
-        if not handle or not getattr(self, "bluesky_client", None):
+        if not handle or not getattr(self, "public_bluesky_client", None):
             return None
         try:
             async def _inner():
-                return await self.bluesky_client.app.bsky.actor.get_profile(
+                return await self.public_bluesky_client.app.bsky.actor.get_profile(
                     params={"actor": handle}
                 )
 
@@ -2549,7 +2558,7 @@ class AutonomousBlueskyBotV2:
         """Page ``getFollowers`` and record whether the snapshot is complete."""
         self._last_followers_fetch_complete = False
         handle = (self.handle or "").strip()
-        if not handle or not getattr(self, "bluesky_client", None):
+        if not handle or not getattr(self, "public_bluesky_client", None):
             return None
         pages = max(1, min(100, int(max_pages)))
         limit = max(1, min(100, int(page_size)))
@@ -2562,7 +2571,7 @@ class AutonomousBlueskyBotV2:
                     params["cursor"] = cursor
 
                 async def get_followers(p=params):
-                    return await self.bluesky_client.app.bsky.graph.get_followers(
+                    return await self.public_bluesky_client.app.bsky.graph.get_followers(
                         params=p
                     )
 
@@ -2673,12 +2682,16 @@ class AutonomousBlueskyBotV2:
             return None
 
     async def catch_up_pending_credits(self) -> None:
-        """Startup catch-up: fetch metrics + credit missed 6h/24h checks."""
+        """Catch up credits and at most ten snapshot-only metric fetches per startup."""
         now = datetime.now(timezone.utc)
         scanned = 0
         credited_n = 0
         format_credited_n = 0
-        any_credited = False
+        snapshots_written = 0
+        metric_fetches = 0
+        metric_fetch_limit = 10
+        metric_backfill_skipped = 0
+        state_changed = False
         _sg = self._safety_status()
         if not _sg.can_credit:
             logger.info(
@@ -2695,10 +2708,18 @@ class AutonomousBlueskyBotV2:
                 if self.format_bandit is not None
                 else []
             )
-            if not checks and not fmt_checks:
+            checkpoint = due_metric_checkpoint(post, now)
+            can_record_snapshot = (
+                checkpoint is not None and metric_fetches < metric_fetch_limit
+            )
+            if not checks and not fmt_checks and not can_record_snapshot:
+                if checkpoint is not None:
+                    metric_backfill_skipped += 1
                 continue
             scanned += 1
             uri = post.get('uri')
+            if can_record_snapshot:
+                metric_fetches += 1
             try:
                 metrics = await self.analyze_post_performance(uri)
             except Exception as e:
@@ -2708,7 +2729,18 @@ class AutonomousBlueskyBotV2:
                     str(e)[:80],
                 )
                 continue
+            if not metrics.get('available', True):
+                logger.warning(
+                    "⚠️ Catch-up: метрики недоступны %s; credit пропущен",
+                    str(uri)[-12:] if uri else '?',
+                )
+                continue
 
+            if can_record_snapshot and record_metric_snapshot(
+                post, checkpoint, metrics, observed_at=now
+            ):
+                snapshots_written += 1
+                state_changed = True
             post['likes'] = metrics.get('likes')
             post['reposts'] = metrics.get('reposts')
             post['replies'] = metrics.get('replies')
@@ -2729,20 +2761,30 @@ class AutonomousBlueskyBotV2:
             credited_n += int(result.get("strategy_credited", 0))
             format_credited_n += int(result.get("format_credited", 0))
             if result.get("strategy_credited") or result.get("format_credited"):
-                any_credited = True
+                state_changed = True
 
             await asyncio.sleep(0.5)
 
-        if any_credited:
+        if state_changed:
             self.memory.save()
 
-        if scanned or credited_n or format_credited_n:
+        if (
+            scanned
+            or credited_n
+            or format_credited_n
+            or snapshots_written
+            or metric_backfill_skipped
+        ):
             logger.info(
-                "🔄 Catch-up pending credits: scanned=%s credited=%s "
-                "format_credited=%s",
+                "🔄 Catch-up: scanned=%s credited=%s format_credited=%s "
+                "snapshots=%s metric_fetches=%s/%s metric_backfill_skipped=%s",
                 scanned,
                 credited_n,
                 format_credited_n,
+                snapshots_written,
+                metric_fetches,
+                metric_fetch_limit,
+                metric_backfill_skipped,
             )
 
         await self.catch_up_engagement_credits()
@@ -3041,32 +3083,37 @@ class AutonomousBlueskyBotV2:
                 logger.warning("engagement credit memory save: %s", e)
 
     async def delayed_performance_check(self, post_uri: str, delay: int) -> None:
-        """Отложенная проверка: метрики; 6h/24h → PolicyLearner credit + config sync."""
+        """Record 1h/6h/24h/7d observations; credit remains limited to 6h/24h."""
         await asyncio.sleep(delay)
+        check_id = checkpoint_for_delay(delay)
+        if check_id is None:
+            logger.warning("Unknown post-performance delay: %s", delay)
+            return
 
         try:
             performance = await self.analyze_post_performance(post_uri)
+            if not performance.get('available', True):
+                logger.warning(
+                    "Post metrics unavailable; snapshot/credit skipped: %s", post_uri
+                )
+                return
             er = performance.get('engagement_rate', 0)
-            if delay <= 3600:
-                check_id = '1h'
-            elif delay <= 21600:
-                check_id = '6h'
-            else:
-                check_id = '24h'
 
             for post in self.memory.successful_posts:
                 if post.get('uri') != post_uri:
                     continue
 
+                snapshot_written = record_metric_snapshot(
+                    post, check_id, performance
+                )
                 post['engagement_rate'] = er
                 post['final_stats'] = performance
                 post['likes'] = performance.get('likes')
                 post['reposts'] = performance.get('reposts')
                 post['replies'] = performance.get('replies')
 
-                # A/B ER tracking
                 ab_fmt = post.get('ab_format')
-                if ab_fmt:
+                if ab_fmt and check_id in ('1h', '6h', '24h'):
                     if check_id == '1h':
                         self.ab_engine.record_er(ab_fmt, er_1h=er)
                     elif check_id == '6h':
@@ -3079,12 +3126,12 @@ class AutonomousBlueskyBotV2:
                         f"(check={check_id})"
                     )
 
-                # Audience memory: topic_outcomes (telemetry only)
-                topic = post.get('type', 'general')
-                if topic not in self.memory.topic_outcomes:
-                    self.memory.topic_outcomes[topic] = {'total_er': 0.0, 'count': 0}
-                self.memory.topic_outcomes[topic]['total_er'] += er
-                self.memory.topic_outcomes[topic]['count'] += 1
+                if check_id != '7d':
+                    topic = post.get('type', 'general')
+                    if topic not in self.memory.topic_outcomes:
+                        self.memory.topic_outcomes[topic] = {'total_er': 0.0, 'count': 0}
+                    self.memory.topic_outcomes[topic]['total_er'] += er
+                    self.memory.topic_outcomes[topic]['count'] += 1
 
                 if er > 10:
                     logger.info(f"🎯 Успешный пост! Вовлеченность: {er}")
@@ -3132,6 +3179,8 @@ class AutonomousBlueskyBotV2:
                         or result.get("format_credited")
                     ):
                         self.memory.save()
+                if snapshot_written:
+                    self.memory.save()
                 break
 
         except Exception as e:

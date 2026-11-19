@@ -145,7 +145,7 @@ class ContentService:
 
     def schedule_post_performance_checks(self, uri: str) -> None:
         sched = self._ports.scheduler
-        for delay in (3600, 21600, 86400):
+        for delay in (3600, 21600, 86400, 604800):
             sched.spawn(sched.delayed_performance_check(uri, delay))
 
     def prepare_outbound_text(

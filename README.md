@@ -12,9 +12,10 @@
 | Область | Что делает |
 |---------|------------|
 | **Постинг** | Стратегии из `bot_config` (news / viral / dynamic / theme / poll / insight…), quality pipeline, картинки через OpenRouter |
-| **Engagement** | Like / follow / smart engagement с бюджетом и whitelist |
+| **Engagement** | Like / follow / smart engagement с бюджетом и whitelist; качественные replies — до 3 в день |
 | **Тренды** | Bluesky `getTrends` («Актуальные») → темы для постов + engagement (`trends` / `trends_engagement`) |
-| **Обучение** | Thompson bandits: стратегия, формат, engagement; credit 6h/24h; followers delta в reward |
+| **Обучение** | Thompson bandits стратегии и формата, credit 6h/24h; `engagement_learning` выключен, вес follower reward равен 0 |
+| **Аналитика роста** | Временные окна baseline, покрытие follower-когорт, follow-back 7d / retention 30d, снимки собственных постов 1h/6h/24h/7d |
 | **Safety** | `SafetyGovernor` (бюджет / followers shock); `llm_retro.dry_run` — LLM только пишет отчёты, пока не сняли dry_run |
 | **Устойчивость** | Retry/backoff, state JSON, action ledger, single-instance lock |
 
@@ -75,7 +76,7 @@ SoT в корне репо; на хосте процесс читает **`/opt/
 |------|------------|
 | `post_strategies` | Веса стратегий постинга |
 | `activity_budget` / `scheduling` | Лимиты и расписание |
-| `learning_parameters` / `format_learning` / `engagement_learning` | Bandits + credit |
+| `learning_parameters` / `format_learning` / `engagement_learning` | Bandits + credit; сейчас `engagement_learning.enabled: false`, `followers_reward_weight: 0.0` |
 | `safety_governor` | Freeze при шоке бюджета / фолловеров |
 | `llm_retro` | Недельный LLM-ретро; **`dry_run: true`** пока нет статистики |
 | `trends` | `getTrends`: посты + engagement |
@@ -88,6 +89,21 @@ SoT в корне репо; на хосте процесс читает **`/opt/
 # синхронизировать /opt и /etc, затем:
 sudo systemctl restart bluesky-bot
 ```
+
+### Аналитика роста
+
+```bash
+python scripts/growth_baseline.py --path . --out reports/growth_baseline.json
+```
+
+- `window_start` / `window_end` задают границы окна; `session_stats_7d` и `log_metrics_7d` не смешиваются с накопленными `*_all_logs`. Посты, лайки, подписки и ошибки считаются по приращениям нарастающих счётчиков, с учётом ротации логов и новых PID.
+- Даты без часового пояса в `bot.log` интерпретируются в локальной зоне хоста; для другого источника укажите `--log-timezone UTC` или имя IANA-зоны. Поля `session_stats_basis` и `log_naive_utc_offset_hours` фиксируют способ расчёта.
+- Публичные чтения профиля, подписчиков и метрик постов используют `https://public.api.bsky.app`; авторизация и операции записи остаются на основном ATProto-клиенте.
+- `follower_cohort` содержит `coverage_matches_profile` и `usable_for_retention`: несовпадающая с фактическим счётчиком когорта не используется для выводов об удержании.
+- `follow_outcomes` отдельно показывает follow-back 7d и `retained_30d`; у незрелых когорт rate равен `null`.
+- `post_performance` агрегирует снимки `likes` / `replies` / `reposts` на 24h и 7d по зрелым постам, включая разрез по форматам и стратегиям. Это совокупная вовлечённость, а не число уникальных людей и не атрибуция подписчиков.
+
+Снимки 1h/6h/24h/7d хранятся в записях `successful_posts` рабочего state. Ошибка API не записывается как нулевая вовлечённость; 7d-наблюдение не начисляет credit bandit'ам. После рестарта backfill ограничен 10 snapshot-only запросами, а обычное восстановление learning credit продолжается отдельно.
 
 ---
 
@@ -181,6 +197,7 @@ sudo rm -f /etc/apt/sources.list.d/bluesky-bot.list
 
 ```bash
 python verify_bot.py --smoke
+python -m pytest -q
 python -m unittest discover -s tests -v
 ```
 
@@ -206,10 +223,10 @@ python -m unittest discover -s tests -v
 
 ## Безопасность
 
-- В git только App Password / API keys через `.env` (не коммитить).
+- Секреты задаются через `.env` и не коммитятся в git.
 - `ALLOW_PICKLE_MIGRATION=0` по умолчанию — без небезопасной миграции pickle.
-- Compliant mode: без авто-комментов/ментов (`BLUESKY_COMPLIANT_MODE`).
+- Compliant mode отключает автоматические упоминания. Содержательные replies разрешены через `reply_engagement` и quality gate, с лимитом `max_replies_per_day: 3`.
 
 ---
 
-Последнее обновление: 2026-10-19 (Trends «Актуальные», PolicyLearner Wave 1–3, publish/learning orchestrators, architecture ~8.0/10)
+Последнее обновление: 2026-11-18 (честные временные окна и когорты, снимки собственных постов, оптимизация больших изображений).

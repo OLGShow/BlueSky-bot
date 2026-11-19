@@ -10,7 +10,7 @@ Covers:
   - ``build_structured_prompt`` respects ``ab_suffix`` and
     ``quality_gate_regen_mode`` via fake PromptContextPort
   - ``schedule_post_performance_checks`` calls spawn with
-    ``delayed_performance_check`` delays (3600, 21600, 86400)
+    ``delayed_performance_check`` delays (3600, 21600, 86400, 604800)
 
 Run:
   python tests/test_content_ports_cont004.py
@@ -42,7 +42,7 @@ from content_service import ContentService, OutboundContentError  # noqa: E402
 
 SERVICE_MODULE_PATH = APP_DIR / "content_service.py"
 
-PERF_CHECK_DELAYS = (3600, 21600, 86400)
+PERF_CHECK_DELAYS = (3600, 21600, 86400, 604800)
 STRICT_CONTRACT_MARKER = "STRICT OUTPUT CONTRACT:"
 REGEN_MARKER = "The previous attempt was rejected"
 

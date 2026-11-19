@@ -68,6 +68,31 @@ def _window_rate(events: list[Mapping[str, Any]], hours: int, now: datetime) -> 
     }
 
 
+def _retention_rate(
+    events: list[Mapping[str, Any]], days: int, now: datetime
+) -> dict[str, Any]:
+    matured = []
+    for event in events:
+        follow_back = _parse(event.get("follow_back_at"))
+        if follow_back is None or (now - follow_back).total_seconds() < days * 86400:
+            continue
+        matured.append(event)
+    retained = 0
+    for event in matured:
+        follow_back = _parse(event.get("follow_back_at"))
+        unfollowed = _parse(event.get("unfollowed_at"))
+        if follow_back and (
+            unfollowed is None
+            or (unfollowed - follow_back).total_seconds() >= days * 86400
+        ):
+            retained += 1
+    return {
+        "matured": len(matured),
+        "retained": retained,
+        "rate": round(retained / len(matured), 4) if matured else None,
+    }
+
+
 class FollowOutcomeTracker:
     def __init__(self, path: str = DEFAULT_STATE_PATH):
         self.path = str(path)
@@ -182,6 +207,7 @@ class FollowOutcomeTracker:
                     "follow_back_total": sum(bool(row.get("follow_back_at")) for row in group),
                     "follow_back_48h": _window_rate(group, 48, ref),
                     "follow_back_7d": _window_rate(group, 168, ref),
+                    "retained_30d": _retention_rate(group, 30, ref),
                 }
                 for key, group in sorted(rows.items())
             }
@@ -193,6 +219,7 @@ class FollowOutcomeTracker:
             "unfollowed_after_follow_back": sum(bool(row.get("unfollowed_at")) for row in events),
             "follow_back_48h": _window_rate(events, 48, ref),
             "follow_back_7d": _window_rate(events, 168, ref),
+            "retained_30d": _retention_rate(events, 30, ref),
             "by_source": grouped(by_source),
             "by_topic": grouped(by_topic),
         }

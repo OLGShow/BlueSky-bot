@@ -8,13 +8,73 @@ wires :class:`MediaPorts`.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from PIL import Image, ImageOps
+
 from url_safety import UnsafeURLError
 
 logger = logging.getLogger(__name__)
+
+MAX_IMAGE_BYTES = 1_000_000
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+
+
+def optimize_image_bytes(
+    image_data: bytes, *, max_bytes: int = MAX_IMAGE_BYTES
+) -> bytes:
+    if len(image_data) <= max_bytes:
+        return image_data
+    with Image.open(io.BytesIO(image_data)) as source:
+        if source.width * source.height > MAX_IMAGE_PIXELS:
+            raise ValueError("image has too many pixels")
+        source = ImageOps.exif_transpose(source)
+        if source.mode in ("RGBA", "LA") or (
+            source.mode == "P" and "transparency" in source.info
+        ):
+            rgba = source.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            image = source.convert("RGB")
+        image.load()
+    image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+    working = image
+    for attempt in range(8):
+        output = io.BytesIO()
+        working.save(
+            output,
+            format="JPEG",
+            quality=max(35, 85 - attempt * 7),
+            optimize=True,
+        )
+        optimized = output.getvalue()
+        if len(optimized) <= max_bytes:
+            return optimized
+        if attempt in (1, 3, 5):
+            resized = working.copy()
+            resized.thumbnail(
+                (
+                    max(1, int(working.width * 0.85)),
+                    max(1, int(working.height * 0.85)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+            working = resized
+    raise ValueError(f"image cannot be optimized below {max_bytes} bytes")
+
+
+async def _read_limited(response: Any) -> bytes:
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        body.extend(chunk)
+        if len(body) > MAX_DOWNLOAD_BYTES:
+            raise ValueError("image exceeds the 20 MiB download limit")
+    return bytes(body)
 
 
 @dataclass
@@ -68,23 +128,19 @@ class MediaService:
                             )
 
                         content_length = response.headers.get("content-length")
-                        if content_length and int(content_length) > 1000000:
-                            raise RuntimeError(
-                                f"HTTP 400: image too large ({content_length} bytes)"
-                            )
-
-                        image_data = await response.read()
+                        if content_length and int(content_length) > MAX_DOWNLOAD_BYTES:
+                            raise ValueError("image exceeds the 20 MiB download limit")
                         content_type = response.headers.get("content-type", "")
                         if not content_type.startswith("image/"):
-                            raise RuntimeError(
-                                f"HTTP 400: invalid content-type {content_type}"
-                            )
+                            raise ValueError(f"invalid content-type {content_type}")
+                        image_data = await _read_limited(response)
                 except asyncio.TimeoutError as e:
                     raise TimeoutError(
                         f"Image download timed out for {image_url}"
                     ) from e
 
-                return await self._ports.upload_blob(image_data)
+                optimized = optimize_image_bytes(image_data)
+                return await self._ports.upload_blob(optimized)
 
             blob_response = await self._ports.media_upload_execute(
                 _download_and_upload_once
@@ -104,8 +160,11 @@ class MediaService:
             logger.warning("⚠️ Попытка загрузить пустые данные изображения.")
             return None
         try:
+            if len(image_data) > MAX_DOWNLOAD_BYTES:
+                raise ValueError("image exceeds the 20 MiB input limit")
+            optimized = optimize_image_bytes(image_data)
             response = await self._ports.media_upload_execute(
-                self._ports.upload_blob, image_data
+                self._ports.upload_blob, optimized
             )
             logger.info("✅ Изображение успешно загружено в BlueSky")
             return response.blob

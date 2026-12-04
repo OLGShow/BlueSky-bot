@@ -118,6 +118,10 @@ class ContentService:
         if ab_suffix:
             prompt = prompt.rstrip() + ab_suffix
 
+        authenticity = getattr(self._ports.prompt, 'authenticity_prompt', '') or ''
+        if authenticity:
+            prompt = prompt.rstrip() + "\n\nTRUTHFULNESS RULES:\n" + authenticity
+
         # Universal quality constraints for structured social posts.
         # Keeps prompts "human-like" and aligned with quality gate expectations.
         prompt = prompt.rstrip() + (
@@ -128,8 +132,10 @@ class ContentService:
             "\"post_text\": MUST be written in English only. Natural human voice, specific "
             "and concrete, 170-240 characters, using observation or analysis rather than "
             "unsupported personal experience. Include at least one tangible detail "
-            "(number, named tool, event, or example), "
+            "(a named tool, event, product, or concrete example), "
             "and include one engagement hook (question, contrast, or prediction).\n"
+            "Never invent percentages, survey results, or precise statistics. If the "
+            "prompt does not contain a source URL, use a qualitative detail instead.\n"
             "\"hashtags\": 2-4 English hashtags, each starts with #, no punctuation-only tags.\n"
             "Avoid generic filler like 'this changes everything' without evidence."
         )

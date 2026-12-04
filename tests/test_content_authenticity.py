@@ -47,6 +47,32 @@ class ContentAuthenticityTest(unittest.TestCase):
             ),
         )
 
+    def test_attached_source_url_satisfies_statistic_rule(self) -> None:
+        self.assertEqual(
+            [],
+            validate_authenticity(
+                "70% of teams use AI. #AI",
+                now=self.now,
+                source_url="https://example.com/report",
+            ),
+        )
+
+    def test_named_attribution_satisfies_statistic_rule(self) -> None:
+        self.assertEqual(
+            [],
+            validate_authenticity(
+                "70% of teams use AI, according to Stanford HAI. #AI",
+                now=self.now,
+            ),
+        )
+        self.assertIn(
+            "unsourced_statistic",
+            validate_authenticity(
+                "70% of teams use AI, according to the latest report. #AI",
+                now=self.now,
+            ),
+        )
+
     def test_prompt_contains_date_and_personal_experience_ban(self) -> None:
         prompt = build_authenticity_prompt(now=self.now)
         self.assertIn("2026-11-17", prompt)
@@ -74,6 +100,20 @@ class ContentAuthenticityTest(unittest.TestCase):
         cfg = {"content_authenticity": {"enabled": False}}
         self.assertEqual([], validate_authenticity("After 10 years in tech", cfg, now=self.now))
         self.assertEqual("", build_authenticity_prompt(cfg, now=self.now))
+
+    def test_pipeline_context_source_url_skips_statistic_block(self) -> None:
+        from quality_pipeline import QualityContext
+
+        pipeline = QualityPipeline({})
+        result = pipeline.evaluate(
+            "70% of teams use AI. #AI",
+            QualityContext(
+                source_url="https://example.com/report",
+                run_gate=False,
+                run_score=False,
+            ),
+        )
+        self.assertTrue(result.ok, result.reason)
 
     def test_pipeline_uses_authenticity_stage(self) -> None:
         pipeline = QualityPipeline({})

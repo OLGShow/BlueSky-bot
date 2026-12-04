@@ -188,7 +188,7 @@ from strategies.viral_posts import (
 )
 from bot_cycle import BotCycleRunner, CallableBotCyclePorts, TickResult
 from content_publish_state import ContentPublishState
-from content_authenticity import validate_authenticity
+from content_authenticity import build_authenticity_prompt, validate_authenticity
 from publication_history import PublicationHistory
 from daily_reporting import (
     DailyReportingFacade,
@@ -838,15 +838,25 @@ class AutonomousBlueskyBotV2:
         self.heartbeat_monitor = HeartbeatMonitor(self.heartbeat_file)
         self.last_heartbeat = datetime.now()
 
-    def _pre_media_quality(self, text: str) -> bool:
+    def _note_quality_rejection(self, stage: str, reason: str) -> None:
+        """Aggregate rejection reasons for the daily report (W3.1)."""
+        key = f"{stage}:{(reason or 'unknown').split('(')[0]}"
+        bucket = self.session_stats.setdefault("quality_rejections", {})
+        bucket[key] = int(bucket.get(key, 0)) + 1
+
+    def _pre_media_quality(
+        self, text: str, source_url: Optional[str] = None
+    ) -> bool:
         recent_posts = [
             post.get("text", "")
             for post in self.memory.successful_posts[-20:]
         ]
         result = self.quality_pipeline.evaluate(
-            text, QualityContext(recent_posts=recent_posts)
+            text,
+            QualityContext(recent_posts=recent_posts, source_url=source_url),
         )
         if not result.ok:
+            self._note_quality_rejection(result.stage, result.reason)
             logger.info(
                 "Pre-media quality rejected: %s/%s", result.stage, result.reason
             )
@@ -1303,8 +1313,14 @@ class AutonomousBlueskyBotV2:
             return await self.post_strategy_registry.resolve(name)()
 
         async def _send_post(post):
-            issues = validate_authenticity(post.text, self.config)
+            issues = validate_authenticity(
+                post.text,
+                self.config,
+                source_url=getattr(post, "url", None),
+            )
             if issues:
+                for issue in issues:
+                    self._note_quality_rejection("authenticity", issue)
                 raise OutboundContentError(
                     "authenticity: " + ", ".join(issues)
                 )
@@ -1464,6 +1480,9 @@ class AutonomousBlueskyBotV2:
                 _get_ab_suffix=lambda: getattr(self, '_current_ab_suffix', '') or '',
                 _get_quality_gate_regen_mode=lambda: bool(
                     getattr(self, '_quality_gate_regen_mode', False)
+                ),
+                _get_authenticity_prompt=lambda: build_authenticity_prompt(
+                    self.config
                 ),
             ),
             scheduler=LiveBackgroundScheduler(

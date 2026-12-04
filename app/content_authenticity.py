@@ -24,6 +24,12 @@ PERSONAL_EXPERIENCE_PATTERNS = (
 STALE_PREDICTION_RE = re.compile(r"\bby\s+(?:the\s+end\s+of\s+)?(\d{4})\b", re.I)
 STATISTIC_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s?%")
 SOURCE_RE = re.compile(r"(?:https?://|www\.)\S+", re.I)
+# A named source is weaker than a URL but still explicit attribution, e.g.
+# "according to Reuters", "per the IEA report", "source: Stanford HAI".
+SOURCE_ATTRIBUTION_RE = re.compile(
+    r"(?:(?i:\baccording\s+to\b|\bas\s+reported\s+by\b|\bper\b|"
+    r"\bsource\s*:))\s+(?:the\s+)?[A-Z][\w.&-]*"
+)
 
 
 def _today(now: Optional[datetime | date] = None) -> date:
@@ -63,8 +69,10 @@ def build_authenticity_prompt(
         "Do not make predictions for dates in the past. "
         f"{personal_rule} "
         "Do not invent statistics or factual claims; include a source URL for "
-        "any percentage or precise quantitative claim. Avoid repetitive template "
-        "openers, generic calls to action, and excessive emojis."
+        "any percentage or precise quantitative claim. Prefer a named example, "
+        "tool, or qualitative detail over numbers when no source is available. "
+        "Avoid repetitive template openers, generic calls to action, and "
+        "excessive emojis."
     )
 
 
@@ -73,6 +81,7 @@ def validate_authenticity(
     config: Optional[Mapping[str, Any]] = None,
     *,
     now: Optional[datetime | date] = None,
+    source_url: Optional[str] = None,
 ) -> list[str]:
     cfg = (config or {}).get("content_authenticity") or {}
     if not bool(cfg.get("enabled", True)):
@@ -90,10 +99,14 @@ def validate_authenticity(
         stale = sorted({int(year) for year in STALE_PREDICTION_RE.findall(text) if int(year) < current_year})
         if stale:
             issues.append("stale_prediction(" + ",".join(map(str, stale)) + ")")
-    if (
-        bool(cfg.get("block_unsourced_statistics", True))
-        and STATISTIC_RE.search(text)
-        and not SOURCE_RE.search(text)
+    if bool(cfg.get("block_unsourced_statistics", True)) and STATISTIC_RE.search(
+        text
     ):
-        issues.append("unsourced_statistic")
+        has_source = bool(
+            (source_url or "").strip()
+            or SOURCE_RE.search(text)
+            or SOURCE_ATTRIBUTION_RE.search(text)
+        )
+        if not has_source:
+            issues.append("unsourced_statistic")
     return issues

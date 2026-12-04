@@ -271,6 +271,20 @@ class TestQualityNewsStrategy(unittest.TestCase):
         self.assertEqual(posts.calls, [])
         self.assertEqual(fallback.calls, 1)
 
+    def test_pre_media_check_sees_link_card_source_url(self) -> None:
+        from strategies.quality_news import QualityNewsStrategy
+
+        checked: List[str] = []
+        ports, *_ = _make_ports(
+            headlines=[SAMPLE_NEWS],
+            pre_media_quality=lambda text: checked.append(text) or True,
+        )
+
+        asyncio.run(QualityNewsStrategy(ports).create())
+
+        self.assertTrue(checked)
+        self.assertIn(SAMPLE_NEWS["url"], checked[0])
+
     def test_rejected_text_skips_link_preview_and_preserves_source(self) -> None:
         from strategies.quality_news import QualityNewsStrategy
 

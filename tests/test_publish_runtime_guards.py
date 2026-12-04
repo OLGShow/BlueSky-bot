@@ -28,6 +28,7 @@ from publication_history import PublicationHistory
 def _bot(config: dict) -> AutonomousBlueskyBotV2:
     bot = AutonomousBlueskyBotV2.__new__(AutonomousBlueskyBotV2)
     bot.config = config
+    bot.session_stats = {}
     bot.quality_pipeline = None
     bot.dry_run = False
     bot.content_service = SimpleNamespace(
@@ -58,6 +59,17 @@ def test_send_boundary_rejects_unsupported_experience_before_atproto() -> None:
     bot.bluesky_client.send_post.assert_not_awaited()
 
 
+def test_send_boundary_treats_attached_link_as_source() -> None:
+    bot = _bot({"content_authenticity": {"enabled": True}})
+    ports = bot._build_publish_ports()
+    post = _post("70% of teams use AI. #AI")
+    post.url = "https://example.com/report"
+
+    asyncio.run(ports.send_post(post))
+
+    bot._atproto_execute.assert_awaited_once()
+
+
 def test_pre_media_gate_uses_real_pipeline_and_recent_posts() -> None:
     bot = _bot({})
     bot.memory = SimpleNamespace(successful_posts=[{"text": "Earlier post"}])
@@ -66,9 +78,16 @@ def test_pre_media_gate_uses_real_pipeline_and_recent_posts() -> None:
         ok=False, stage="authenticity", reason="unsupported_personal_experience"
     )
 
-    assert not bot._pre_media_quality("I've been experimenting with tools")
+    assert not bot._pre_media_quality(
+        "I've been experimenting with tools",
+        source_url="https://example.com/source",
+    )
     context = bot.quality_pipeline.evaluate.call_args.args[1]
     assert context.recent_posts == ["Earlier post"]
+    assert context.source_url == "https://example.com/source"
+    assert bot.session_stats["quality_rejections"] == {
+        "authenticity:unsupported_personal_experience": 1
+    }
 
 
 def test_snapshot_helper_uses_durable_ledger_without_breaking_new_fakes(tmp_path: Path) -> None:

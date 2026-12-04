@@ -81,6 +81,8 @@ class QualityContext:
     """
 
     recent_posts: List[str] = field(default_factory=list)
+    # Attached link card / source URL satisfies the unsourced-statistics rule.
+    source_url: Optional[str] = None
     min_viral_score: Optional[float] = None
     min_combined_score: Optional[float] = None
     required_engagement_triggers: Optional[int] = None
@@ -173,6 +175,7 @@ class QualityPipeline:
         base = context or QualityContext()
         return QualityContext(
             recent_posts=list(base.recent_posts),
+            source_url=getattr(base, 'source_url', None),
             min_viral_score=(
                 self.default_min_viral_score
                 if base.min_viral_score is None
@@ -225,7 +228,9 @@ class QualityPipeline:
         text = text or ''
 
         if ctx.run_authenticity:
-            issues = validate_authenticity(text, self._config)
+            issues = validate_authenticity(
+                text, self._config, source_url=ctx.source_url
+            )
             if issues:
                 reason = ','.join(issues)
                 logger.warning("⚠️ Authenticity gate failed: %s", reason)

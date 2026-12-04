@@ -21,7 +21,7 @@ Import rules (ADR invariants):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
+from typing import Any, Awaitable, Callable, Optional, Protocol, runtime_checkable
 
 
 # --- Prompt context (A/B suffix + quality-gate regen flag) ---
@@ -37,6 +37,9 @@ class PromptContextPort(Protocol):
     @property
     def quality_gate_regen_mode(self) -> bool: ...
 
+    @property
+    def authenticity_prompt(self) -> str: ...
+
 
 @dataclass(frozen=True)
 class PromptContextView:
@@ -44,6 +47,7 @@ class PromptContextView:
 
     ab_suffix: str = ""
     quality_gate_regen_mode: bool = False
+    authenticity_prompt: str = ""
 
 
 @dataclass
@@ -56,6 +60,7 @@ class LivePromptContext:
 
     _get_ab_suffix: Callable[[], str]
     _get_quality_gate_regen_mode: Callable[[], bool]
+    _get_authenticity_prompt: Optional[Callable[[], str]] = None
 
     @property
     def ab_suffix(self) -> str:
@@ -64,6 +69,12 @@ class LivePromptContext:
     @property
     def quality_gate_regen_mode(self) -> bool:
         return self._get_quality_gate_regen_mode()
+
+    @property
+    def authenticity_prompt(self) -> str:
+        if self._get_authenticity_prompt is None:
+            return ""
+        return self._get_authenticity_prompt() or ""
 
 
 # --- Background scheduling (post-performance checks) ---

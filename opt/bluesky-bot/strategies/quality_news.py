@@ -26,13 +26,12 @@ STRATEGY_NAME = "_create_quality_news_post"
 
 # Personal lead-ins used in the structured-content prompt (parity with bot).
 PERSONAL_TAKES: Sequence[str] = (
-    "Interesting turn! 🤔",
-    "Didn't expect this development",
-    "This changes a lot in the industry",
-    "Wow, what news! 🔥",
-    "Curious times...",
-    "Worth taking a closer look",
-    "Classic! Just as I thought 😏",
+    "The practical angle:",
+    "What stands out here:",
+    "Worth watching:",
+    "The interesting part:",
+    "One detail matters:",
+    "For builders, the question is:",
 )
 
 _DEFAULT_HASHTAGS = "#новости #технологии"
@@ -116,9 +115,16 @@ class QualityNewsStrategy:
         post = self._ports.posts.create_post(final_content, content_type="news")
         post.url = selected_news.get("url", "")
         post.image_url = selected_news.get("image_url", "")
+        # The link card is the post's source; show it to the quality gate so a
+        # sourced statistic is not misread as an unsourced claim. The published
+        # text stays clean and the card carries the URL.
+        source_url = str(selected_news.get("url") or "").strip()
+        quality_text = final_content
+        if source_url:
+            quality_text = f"{final_content}\n{source_url}"
         if (
             self._ports.pre_media_quality is not None
-            and not self._ports.pre_media_quality(final_content)
+            and not self._ports.pre_media_quality(quality_text)
         ):
             logger.warning("⚠️ Текст новости отклонён до загрузки preview.")
             return post

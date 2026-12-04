@@ -136,6 +136,7 @@ class TestContentPortHelpers(unittest.TestCase):
         state["regen"] = True
         self.assertEqual(live.ab_suffix, "\n\nB")
         self.assertTrue(live.quality_gate_regen_mode)
+        self.assertEqual(live.authenticity_prompt, "")
 
     def test_live_background_scheduler_delegates(self):
         spawned: List[Any] = []
@@ -240,6 +241,29 @@ class TestBuildStructuredPrompt(unittest.TestCase):
         self.assertIn(STRICT_CONTRACT_MARKER, result)
         self.assertNotIn(REGEN_MARKER, result)
         self.assertGreaterEqual(prompt.regen_reads, 1)
+
+    def test_injects_authenticity_rules_from_prompt_context(self) -> None:
+        ports = ContentPorts(
+            prompt=PromptContextView(
+                authenticity_prompt="Do not invent statistics; cite a URL."
+            ),
+            scheduler=FakeScheduler(),
+        )
+        svc = ContentService(ports)
+
+        result = svc.build_structured_prompt("Topic")
+
+        self.assertIn("TRUTHFULNESS RULES:", result)
+        self.assertIn("cite a URL", result)
+
+    def test_contract_forbids_unsourced_statistics(self) -> None:
+        ports, *_ = _make_ports()
+        svc = ContentService(ports)
+
+        result = svc.build_structured_prompt("Topic")
+
+        self.assertIn("Never invent percentages", result)
+        self.assertNotIn("(number, named tool", result)
 
     def test_ab_suffix_and_regen_together_via_prompt_context_view(self):
         """Frozen PromptContextView also satisfies PromptContextPort."""

@@ -34,6 +34,7 @@ def _install_import_stubs() -> None:
 
 _install_import_stubs()
 
+from auth_service import AuthService  # noqa: E402
 from bluesky_bot_v2 import AutonomousBlueskyBotV2  # noqa: E402
 
 
@@ -42,10 +43,16 @@ def _bot(public_client: SimpleNamespace) -> tuple[AutonomousBlueskyBotV2, mock.A
     bot.handle = "bot.bsky.social"
     bot.password = "app-password"
     login = mock.AsyncMock(return_value=None)
+    refresh_session = mock.AsyncMock(return_value=SimpleNamespace())
     bot.bluesky_client = SimpleNamespace(
         login=login,
         export_session_string=lambda: "session",
         me=None,
+        com=SimpleNamespace(
+            atproto=SimpleNamespace(
+                server=SimpleNamespace(refresh_session=refresh_session)
+            )
+        ),
     )
     bot.session_store = SimpleNamespace(
         load=lambda: None,
@@ -87,9 +94,10 @@ def test_credential_login_fetches_profile_from_public_api() -> None:
         "bot.bsky.social", "app-password", fetch_bsky_profile=False
     )
     get_profile.assert_awaited_once_with(params={"actor": "bot.bsky.social"})
+    bot.bluesky_client.com.atproto.server.refresh_session.assert_not_awaited()
 
 
-def test_restore_login_uses_session_without_authenticated_profile_fetch() -> None:
+def test_restore_login_refreshes_session_before_accepting_it() -> None:
     profile = SimpleNamespace(did="did:plc:test", handle="bot.bsky.social")
     public_client, get_profile = _public_client(profile)
     bot, login = _bot(public_client)
@@ -102,6 +110,31 @@ def test_restore_login_uses_session_without_authenticated_profile_fetch() -> Non
         session_string="saved-session", fetch_bsky_profile=False
     )
     get_profile.assert_awaited_once_with(params={"actor": "bot.bsky.social"})
+    bot.bluesky_client.com.atproto.server.refresh_session.assert_awaited_once_with()
+
+
+def test_revoked_restored_session_falls_back_to_credential_login() -> None:
+    profile = SimpleNamespace(did="did:plc:test", handle="bot.bsky.social")
+    public_client, _get_profile = _public_client(profile)
+    bot, login = _bot(public_client)
+    bot._auth_ports_for_test.ensure_http = mock.AsyncMock()
+    bot.authenticated = False
+    bot._auth_ports_for_test.load_session = lambda: "saved-session"
+    bot._auth_ports_for_test.clear_session = mock.Mock()
+    bot.bluesky_client.com.atproto.server.refresh_session.side_effect = RuntimeError(
+        "400 ExpiredToken: Token has been revoked"
+    )
+
+    with mock.patch("auth_service.record_incident"):
+        result = asyncio.run(AuthService(bot._auth_ports_for_test).authenticate())
+
+    assert result is True
+    assert bot.authenticated is True
+    bot._auth_ports_for_test.clear_session.assert_called_once_with()
+    assert login.await_args_list == [
+        mock.call(session_string="saved-session", fetch_bsky_profile=False),
+        mock.call("bot.bsky.social", "app-password", fetch_bsky_profile=False),
+    ]
 
 
 def test_follow_candidate_profile_uses_public_api() -> None:

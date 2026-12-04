@@ -281,6 +281,40 @@ class TestStateIOTempfile(unittest.TestCase):
             reloaded = load_state(path)
             self.assertEqual(sorted(reloaded["prev"]), ["did:plc:x", "did:plc:z"])
 
+    def test_representation_change_archives_hash_state_and_starts_full_baseline(self) -> None:
+        from follower_analytics import (
+            FollowerCohortTracker,
+            MODE_HASH_BUCKET,
+            empty_state,
+            save_state,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cohort.json"
+            old_state = empty_state(MODE_HASH_BUCKET)
+            old_state["prev"] = ["0123456789abcdef"]
+            old_state["ever_seen"] = ["0123456789abcdef"]
+            save_state(path, old_state)
+            tracker = FollowerCohortTracker(str(path))
+
+            self.assertEqual(tracker.state["mode"], MODE_HASH_BUCKET)
+            archive = tracker.ensure_representation()
+            self.assertIsNotNone(archive)
+            self.assertTrue(archive.is_file())
+            self.assertEqual(tracker.state["mode"], "full")
+            report = tracker.apply(["did:plc:alice", "did:plc:bob"])
+
+            self.assertTrue(report["baseline"])
+            self.assertEqual(report["curr_size"], 2)
+            self.assertEqual(report["new"], 0)
+            self.assertEqual(report["returned"], 0)
+            self.assertEqual(report["churned"], 0)
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8"))["prev"],
+                ["did:plc:alice", "did:plc:bob"],
+            )
+            self.assertIsNone(tracker.ensure_representation())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,6 +70,14 @@ class ImagePostHelper:
         post_text = structured_content.get("post_text", "")
         hashtags = structured_content.get("hashtags", "")
         final_post_text = f"{post_text}\n\n{hashtags}".strip()
+        if (
+            self._ports.pre_media_quality is not None
+            and not self._ports.pre_media_quality(final_post_text)
+        ):
+            logger.warning("⚠️ Текст '%s' отклонён до генерации изображения.", content_type)
+            return self._ports.posts.create_post(
+                final_post_text, content_type=content_type
+            )
 
         # Prefer finished post text for visuals; stub is API-compat fallback only.
         prompt_source = str(post_text).strip() or image_prompt_text

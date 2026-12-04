@@ -349,6 +349,7 @@ class NewsStrategyPorts:
     posts: PostFactoryPort
     link_preview: LinkPreviewPort
     fallback: FallbackPostPort
+    pre_media_quality: Optional[Callable[[str], bool]] = None
 
 
 # --- Image generation / upload (STRAT-004) ---
@@ -417,6 +418,7 @@ class ImagePostPorts:
     image_prompt: ImagePromptPort
     image_gen: ImageGeneratorPort
     image_upload: ImageUploadPort
+    pre_media_quality: Optional[Callable[[str], bool]] = None
 
 
 @dataclass

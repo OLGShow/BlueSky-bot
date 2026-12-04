@@ -66,6 +66,7 @@ PYFILES=(
     media_service.py
     post_strategies.py
     post_performance.py
+    publication_history.py
     publish_orchestrator.py
     publish_ports.py
     http_session.py

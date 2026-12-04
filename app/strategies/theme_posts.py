@@ -51,15 +51,15 @@ LIST_THEMES: Sequence[str] = (
 def _build_ai_insight_prompt(selected_aspect: str) -> str:
     return f"""
             Create a thoughtful social media post about "{selected_aspect}".
-            Provide the output in JSON format with two keys: "post_text" (in English, 180-220 characters, personal and engaging - can end with a question, statement, observation, or emoji) and "hashtags" (in English, 3-4 relevant tags, starting with #).
+            Provide the output in JSON format with two keys: "post_text" (in English, 180-220 characters, thoughtful and engaging - can end with a question, statement, observation, or emoji) and "hashtags" (in English, 3-4 relevant tags, starting with #).
 
             Examples:
             {{
-              "post_text": "AI assistants are changing how I approach coding. I'm definitely becoming more efficient, not sure about creativity yet 🤔",
+              "post_text": "AI assistants are changing coding workflows. Faster drafts are useful, but their effect on creativity is still an open question 🤔",
               "hashtags": "#AI #coding #futureofwork #thoughts"
             }}
             {{
-              "post_text": "Been using AI for brainstorming lately. It's like having a tireless creative partner that never judges your weird ideas ✨",
+              "post_text": "AI brainstorming offers a tireless creative partner for unusual ideas. The useful test is whether the result survives closer inspection ✨",
               "hashtags": "#AI #creativity #productivity #tools"
             }}
             {{

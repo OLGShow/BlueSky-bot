@@ -86,6 +86,7 @@ class PublishPorts:
     mark_published: Callable[[str, Any, Any], None]
     bump_posts_created: Callable[[], None]
     generate_content_hash: Callable[[str, Any, Any], str]
+    record_publication: Callable[[dict], None]
     append_successful_post: Callable[[dict], None]
     append_viral_post: Callable[[dict], None]
     schedule_checks: Callable[[str], None]

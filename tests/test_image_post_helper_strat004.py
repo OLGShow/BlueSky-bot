@@ -160,6 +160,7 @@ def _make_image_ports(
     *,
     image_data: Optional[bytes] = b"PNGDATA",
     blob: Any = {"cid": "bafyfake"},
+    pre_media_quality=None,
 ):
     from strategies.ports import ImagePostPorts
 
@@ -172,6 +173,7 @@ def _make_image_ports(
         image_prompt=prompt,
         image_gen=gen,
         image_upload=upload,
+        pre_media_quality=pre_media_quality,
     )
     return ports, posts, prompt, gen, upload
 
@@ -360,6 +362,45 @@ class TestImagePostHelper(unittest.TestCase):
         self.assertEqual(upload.calls, [])
         self.assertEqual(len(posts.calls), 1)
         self.assertIsNone(posts.calls[0]["image_blob"])
+
+    def test_rejected_text_does_not_generate_or_upload_image(self) -> None:
+        from strategies.image_post import ImagePostHelper
+
+        checked: List[str] = []
+        ports, posts, prompt, gen, upload = _make_image_ports(
+            pre_media_quality=lambda text: checked.append(text) or False
+        )
+
+        async def content_creator():
+            return dict(STRUCTURED)
+
+        result = asyncio.run(
+            ImagePostHelper(ports).create(content_creator, "AI theme", "ai_insight")
+        )
+
+        self.assertEqual(checked, [result.text])
+        self.assertIsNone(result.image_blob)
+        self.assertEqual(prompt.calls, [])
+        self.assertEqual(gen.calls, [])
+        self.assertEqual(upload.calls, [])
+        self.assertEqual(len(posts.calls), 1)
+
+    def test_accepted_text_keeps_image_happy_path(self) -> None:
+        from strategies.image_post import ImagePostHelper
+
+        ports, posts, prompt, gen, upload = _make_image_ports(
+            pre_media_quality=lambda text: True
+        )
+
+        async def content_creator():
+            return dict(STRUCTURED)
+
+        result = asyncio.run(
+            ImagePostHelper(ports).create(content_creator, "AI theme", "ai_insight")
+        )
+
+        self.assertEqual(result.image_blob, {"cid": "bafyfake"})
+        self.assertEqual(upload.calls, [b"PNGDATA"])
 
 
 class TestThemePostHelper(unittest.TestCase):

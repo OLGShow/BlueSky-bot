@@ -52,6 +52,24 @@ class ContentAuthenticityTest(unittest.TestCase):
         self.assertIn("2026-11-17", prompt)
         self.assertIn("Do not invent or claim personal experience", prompt)
 
+    def test_rejects_real_generated_personal_experience_variants(self) -> None:
+        examples = (
+            "I've been experimenting with a robotic arm for 3D printing. #3Dprinting",
+            "I’ve noticed a shift in my creative process since using tools like Miro. #design",
+            "I've recently started using a smart home assistant. #smarthome",
+            "I have recently been using local models for experiments. #AI",
+        )
+        for text in examples:
+            with self.subTest(text=text):
+                self.assertIn(
+                    "unsupported_personal_experience",
+                    validate_authenticity(text, now=self.now),
+                )
+
+    def test_allows_opinion_without_claimed_experience(self) -> None:
+        text = "I think local models can improve privacy for developers. #AI"
+        self.assertEqual([], validate_authenticity(text, now=self.now))
+
     def test_guard_can_be_disabled(self) -> None:
         cfg = {"content_authenticity": {"enabled": False}}
         self.assertEqual([], validate_authenticity("After 10 years in tech", cfg, now=self.now))

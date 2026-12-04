@@ -10,7 +10,14 @@ from typing import Any, Mapping, Optional
 PERSONAL_EXPERIENCE_PATTERNS = (
     re.compile(r"\bafter\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\+?\s+years\b", re.I),
     re.compile(r"\bin\s+my\s+\d+\+?\s+years\b", re.I),
-    re.compile(r"\bi(?:'ve|\s+have)\s+(?:hired|managed|founded|built|led|worked|spent|seen|used|tried|switched|learned)\b", re.I),
+    re.compile(
+        r"\bi(?:['’]ve|\s+have)\s+(?:"
+        r"(?:hired|managed|founded|built|led|worked|spent|seen|used|tried|switched|learned|noticed|started)\b|"
+        r"(?:recently\s+)?been\s+(?:\w+ing|a|an|the)\b|"
+        r"recently\s+(?:started|begun|noticed)\b"
+        r")",
+        re.I,
+    ),
     re.compile(r"\bmy\s+(?:startup|company|team|clients?|career|daily\s+work)\b", re.I),
     re.compile(r"\bi\s+(?:once|recently)\b", re.I),
 )

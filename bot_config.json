@@ -1,11 +1,11 @@
 {
   "post_strategies": {
-    "_create_quality_news_post": 0.15873754236186532,
-    "_create_quality_ai_insight": 0.18741513070646795,
-    "_create_trending_commentary": 0.15767877968693167,
-    "_create_personal_insight": 0.16708023903728975,
-    "_create_viral_hot_take": 0.15271458719966133,
-    "_create_prediction_post": 0.17637372100778406
+    "_create_quality_news_post": 0.14077585725222688,
+    "_create_quality_ai_insight": 0.18341232273112174,
+    "_create_trending_commentary": 0.16604827153939783,
+    "_create_personal_insight": 0.18039212114707465,
+    "_create_viral_hot_take": 0.15166588759924574,
+    "_create_prediction_post": 0.17770553973093323
   },
   "bluesky_limits": {
     "max_posts_per_day": 5,
@@ -423,7 +423,7 @@
     "every_n_cycles": 10,
     "max_pages": 100,
     "page_size": 100,
-    "mode": "hash_bucket",
+    "mode": "full",
     "state_path": "learning_followers_cohort.json",
     "reports_dir": "reports"
   },

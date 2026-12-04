@@ -21,6 +21,7 @@ if str(APP_DIR) not in sys.path:
 from publish_orchestrator import ScheduledPostPublisher  # noqa: E402
 from publish_ports import PublishPorts  # noqa: E402
 from quality_pipeline import QualityResult, STAGE_SCORE  # noqa: E402
+from content_service import OutboundContentError  # noqa: E402
 
 
 @dataclass
@@ -146,6 +147,7 @@ class FakePorts:
             mark_published=lambda text, url, image_url: p.calls.append("mark_published"),
             bump_posts_created=lambda: p.calls.append("bump_posts"),
             generate_content_hash=lambda text, url, image_url: "hash",
+            record_publication=lambda data: p.calls.append("record_publication"),
             append_successful_post=lambda data: p.successful_posts.append(data),
             append_viral_post=lambda data: p.viral_posts.append(data),
             schedule_checks=lambda uri: p.calls.append(f"schedule:{uri}"),
@@ -222,6 +224,54 @@ class TestScheduledPostPublisherHappyDryRun(unittest.TestCase):
         self.assertNotIn("send_post", fake.calls)
         self.assertNotIn("spend", fake.calls)
         self.assertNotIn("mark_published", fake.calls)
+
+
+class TestScheduledPostPublisherLivePublish(unittest.TestCase):
+    def _run(self, fake: FakePorts, send_error=None) -> None:
+        import publish_orchestrator as orch_mod
+
+        ports = fake.as_ports()
+        if send_error is not None:
+            async def reject(post):
+                raise send_error
+
+            ports.send_post = reject
+
+        async def _fake_regen(post, regenerate, pipeline, recent_posts, set_regen_mode):
+            return post, QualityResult(ok=True, stage="full", reason="ok")
+
+        original = orch_mod.regenerate_until_quality
+        orch_mod.regenerate_until_quality = _fake_regen
+        try:
+            asyncio.run(ScheduledPostPublisher(ports).run())
+        finally:
+            orch_mod.regenerate_until_quality = original
+
+    def test_confirmed_post_is_recorded_before_memory_append(self) -> None:
+        fake = FakePorts(dry_run=False)
+        original = fake.as_ports
+        order: List[str] = []
+
+        def instrumented():
+            ports = original()
+            ports.record_publication = lambda data: order.append("journal")
+            ports.append_successful_post = lambda data: order.append("memory")
+            return ports
+
+        fake.as_ports = instrumented
+        self._run(fake)
+
+        self.assertEqual(order, ["journal", "memory"])
+        self.assertNotIn("bump_errors", fake.calls)
+
+    def test_authenticity_rejection_is_not_a_system_error(self) -> None:
+        fake = FakePorts(dry_run=False)
+
+        self._run(fake, OutboundContentError("authenticity: unsupported_personal_experience"))
+
+        self.assertNotIn("spend", fake.calls)
+        self.assertNotIn("bump_errors", fake.calls)
+        self.assertEqual(fake.successful_posts, [])
 
 
 if __name__ == "__main__":

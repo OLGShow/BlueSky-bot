@@ -544,6 +544,22 @@ class FollowerCohortTracker:
     def save(self) -> None:
         save_state(self.path, self.state)
 
+    def ensure_representation(self) -> Optional[Path]:
+        """Archive and reset state when the configured ID representation changes."""
+        current_mode = str(self.state.get("mode") or MODE_FULL)
+        if current_mode == self._default_mode:
+            return None
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        archive = Path(f"{self.path}.{current_mode}.{stamp}.bak")
+        _atomic_json_write(str(archive), serialize_state(self.state))
+        self.state = empty_state(
+            self._default_mode,
+            hash_hex_len=self._hash_hex_len,
+            bucket_count=self._bucket_count,
+        )
+        self.save()
+        return archive
+
     def apply(
         self,
         current_dids: Iterable[str],

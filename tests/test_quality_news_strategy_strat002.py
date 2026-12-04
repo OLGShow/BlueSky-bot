@@ -152,6 +152,7 @@ def _make_ports(
     duplicate: bool = False,
     feed_urls: Sequence[str] = ("https://example.com/rss",),
     content_empty: bool = False,
+    pre_media_quality=None,
 ) -> tuple[Any, FakeHeadlines, FakeDuplicates, FakeContent, FakeLinkPreview, FakeFallback, FakePosts]:
     from strategies.ports import NewsStrategyPorts
 
@@ -169,6 +170,7 @@ def _make_ports(
         posts=posts,
         link_preview=lp,
         fallback=fb,
+        pre_media_quality=pre_media_quality,
     )
     return ports, h, d, c, lp, fb, posts
 
@@ -268,6 +270,37 @@ class TestQualityNewsStrategy(unittest.TestCase):
         self.assertEqual(link_preview.calls, [])
         self.assertEqual(posts.calls, [])
         self.assertEqual(fallback.calls, 1)
+
+    def test_rejected_text_skips_link_preview_and_preserves_source(self) -> None:
+        from strategies.quality_news import QualityNewsStrategy
+
+        ports, _, _, _, link_preview, fallback, posts = _make_ports(
+            headlines=[SAMPLE_NEWS],
+            pre_media_quality=lambda text: False,
+        )
+
+        result = asyncio.run(QualityNewsStrategy(ports).create())
+
+        self.assertEqual(result.url, SAMPLE_NEWS["url"])
+        self.assertEqual(result.image_url, SAMPLE_NEWS["image_url"])
+        self.assertIn("Interesting turn", result.text)
+        self.assertEqual(link_preview.calls, [])
+        self.assertEqual(fallback.calls, 0)
+        self.assertEqual(len(posts.calls), 1)
+
+    def test_accepted_text_keeps_link_preview_happy_path(self) -> None:
+        from strategies.quality_news import QualityNewsStrategy
+
+        ports, _, _, _, link_preview, fallback, _ = _make_ports(
+            headlines=[SAMPLE_NEWS],
+            pre_media_quality=lambda text: True,
+        )
+
+        result = asyncio.run(QualityNewsStrategy(ports).create())
+
+        self.assertEqual(result["kind"], "enhanced")
+        self.assertEqual(len(link_preview.calls), 1)
+        self.assertEqual(fallback.calls, 0)
 
 
 if __name__ == "__main__":

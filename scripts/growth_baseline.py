@@ -21,6 +21,11 @@ if APP_DIR.is_dir() and str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from follow_outcomes import FollowOutcomeTracker  # noqa: E402
+from publication_history import (  # noqa: E402
+    DEFAULT_PATH as PUBLICATION_HISTORY_PATH,
+    merge_publication_history,
+    read_publication_events,
+)
 
 LOG_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d{1,6})?"
@@ -374,9 +379,30 @@ def collect(
 
     memory = _read_json(cwd / "bot_memory.json", {})
     memory_posts = memory.get("successful_posts") if isinstance(memory, Mapping) else []
-    out["post_performance"] = build_post_performance_report(
-        memory_posts if isinstance(memory_posts, list) else [], now=ref
+    history_events = read_publication_events(cwd / PUBLICATION_HISTORY_PATH)
+    merged_posts = merge_publication_history(
+        memory_posts if isinstance(memory_posts, list) else [], history_events
     )
+    out["post_performance"] = build_post_performance_report(merged_posts, now=ref)
+    published_uris = {
+        str(event.get("uri"))
+        for event in history_events
+        if event.get("type") == "published"
+        and event.get("uri")
+        and (ts := _parse_ts(event.get("ts"))) is not None
+        and start <= ts <= ref
+    }
+    session_posts = int(out["session_stats_7d"]["posts"])
+    out["publication_stats_7d"] = {
+        "posts": len(published_uris),
+        "basis": "unique URIs from confirmed published events; excludes backfill_post",
+        "history_available": bool(history_events),
+    }
+    out["post_counter_discrepancy_7d"] = {
+        "session_minus_publications": session_posts - len(published_uris),
+        "matches": session_posts == len(published_uris),
+        "note": "session counters and confirmed publication events are independent sources",
+    }
     out.update(_decisions_report(cwd / "reports" / "agent_decisions.jsonl", start, ref))
 
     cfg = _read_json(cwd / "bot_config.json", {})

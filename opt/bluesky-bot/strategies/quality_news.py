@@ -114,6 +114,14 @@ class QualityNewsStrategy:
         final_content = f"{post_text}\n\n{hashtags}"
 
         post = self._ports.posts.create_post(final_content, content_type="news")
+        post.url = selected_news.get("url", "")
+        post.image_url = selected_news.get("image_url", "")
+        if (
+            self._ports.pre_media_quality is not None
+            and not self._ports.pre_media_quality(final_content)
+        ):
+            logger.warning("⚠️ Текст новости отклонён до загрузки preview.")
+            return post
 
         image_url = selected_news.get("image_url")
         if image_url:

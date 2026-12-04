@@ -216,6 +216,7 @@ class ScheduledPostPublisher:
                     )
                     return
 
+                followers_at_publish = await p.refresh_followers_at_publish()
                 created = await p.send_post(post)
                 p.spend_post()
 
@@ -229,8 +230,6 @@ class ScheduledPostPublisher:
                     f"✅ Опубликован качественный пост #{new_count}: "
                     f"{post.text[:80].replace(chr(10), ' ')}..."
                 )
-
-                followers_at_publish = await p.refresh_followers_at_publish()
 
                 content_hash = p.generate_content_hash(post.text, url, image_url)
                 strategy_key = p.get_current_strategy_key() or strategy_key
@@ -255,6 +254,7 @@ class ScheduledPostPublisher:
                 if followers_at_publish is not None:
                     post_data["followers_at_publish"] = followers_at_publish
 
+                p.record_publication(post_data)
                 p.append_successful_post(post_data)
 
                 if getattr(post, "viral_score", 0.0) >= 0.6:
@@ -297,6 +297,8 @@ class ScheduledPostPublisher:
                         reason,
                     )
 
+        except OutboundContentError as e:
+            logger.warning("⚠️ Публикация отклонена outbound guard: %s", e)
         except Exception as e:
             record_incident("create_post", "create_post", exc=e)
             logger.error(f"❌ Ошибка создания поста: {e}")

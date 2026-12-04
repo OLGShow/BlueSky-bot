@@ -181,3 +181,62 @@ def test_collect_uses_counter_deltas_rotation_order_and_log_timezone(
     assert report["log_timezone_for_naive_timestamps"] == "UTC+08:00"
     assert report["log_naive_utc_offset_hours"] == 8.0
     assert "counter deltas" in report["session_stats_basis"]
+
+
+def test_collect_merges_ledger_history_and_reports_counter_discrepancy(
+    tmp_path: Path,
+) -> None:
+    _fixture(tmp_path)
+    events = [
+        {
+            "type": "backfill_post",
+            "ts": "2026-11-10T12:00:00+00:00",
+            "uri": "at://old",
+            "post": {
+                "uri": "at://old",
+                "timestamp": "2026-11-10T12:00:00+00:00",
+                "type": "news",
+                "metric_snapshots": {
+                    "7d": {"likes": 3, "replies": 1, "reposts": 1}
+                },
+            },
+        },
+        {
+            "type": "published",
+            "ts": "2026-11-17T12:00:00+00:00",
+            "uri": "at://new",
+            "post": {"uri": "at://new", "timestamp": "2026-11-17T12:00:00+00:00"},
+        },
+        {
+            "type": "published",
+            "ts": "2026-11-17T12:00:01+00:00",
+            "uri": "at://new",
+            "post": {"uri": "at://new", "timestamp": "2026-11-17T12:00:00+00:00"},
+        },
+    ]
+    (tmp_path / "reports" / "publication_events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events), encoding="utf-8"
+    )
+
+    report = collect(tmp_path, now=NOW)
+
+    assert report["publication_stats_7d"]["posts"] == 1
+    assert report["post_performance"]["posts_total"] == 2
+    assert report["post_performance"]["7d"]["metrics"]["replies"] == 1
+    assert report["post_counter_discrepancy_7d"] == {
+        "session_minus_publications": 1,
+        "matches": False,
+        "note": "session counters and confirmed publication events are independent sources",
+    }
+
+
+def test_missing_ledger_preserves_memory_metrics_and_exposes_counter_gap(
+    tmp_path: Path,
+) -> None:
+    _fixture(tmp_path)
+
+    report = collect(tmp_path, now=NOW)
+
+    assert report["publication_stats_7d"]["posts"] == 0
+    assert report["publication_stats_7d"]["history_available"] is False
+    assert report["post_counter_discrepancy_7d"]["session_minus_publications"] == 2

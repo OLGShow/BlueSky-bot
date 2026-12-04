@@ -188,6 +188,8 @@ from strategies.viral_posts import (
 )
 from bot_cycle import BotCycleRunner, CallableBotCyclePorts, TickResult
 from content_publish_state import ContentPublishState
+from content_authenticity import validate_authenticity
+from publication_history import PublicationHistory
 from daily_reporting import (
     DailyReportingFacade,
     write_followers_cohort_daily_report,
@@ -345,6 +347,7 @@ _ATPROTO_OP_STAGE: tuple[tuple[str, str], ...] = (
     ("send_post", "create_post"),
     ("create_post", "create_post"),
     ("upload_blob", "create_post"),
+    ("refresh_session", "auth"),
     ("credential_login", "auth"),
     ("restore_login", "auth"),
     ("authenticate", "auth"),
@@ -692,6 +695,12 @@ class AutonomousBlueskyBotV2:
             min_combined_score=self.min_post_quality_score,
             require_hashtags=self.require_hashtags,
         )
+        self.publication_history = PublicationHistory()
+        backfilled = self.publication_history.backfill_posts(
+            self.memory.successful_posts
+        )
+        if backfilled:
+            logger.info("Publication history backfill: %s existing posts", backfilled)
         self.ab_engine = ABEngine(self.memory.ab_results)
         rel_groups = self.config.get('relevance_settings', {}).get('topic_groups', {})
         self.trend_radar = TrendRadar(rel_groups)
@@ -829,6 +838,20 @@ class AutonomousBlueskyBotV2:
         self.heartbeat_monitor = HeartbeatMonitor(self.heartbeat_file)
         self.last_heartbeat = datetime.now()
 
+    def _pre_media_quality(self, text: str) -> bool:
+        recent_posts = [
+            post.get("text", "")
+            for post in self.memory.successful_posts[-20:]
+        ]
+        result = self.quality_pipeline.evaluate(
+            text, QualityContext(recent_posts=recent_posts)
+        )
+        if not result.ok:
+            logger.info(
+                "Pre-media quality rejected: %s/%s", result.stage, result.reason
+            )
+        return result.ok
+
     def _build_news_strategy_ports(self) -> NewsStrategyPorts:
         """Composition-root wiring: bot attrs → NewsStrategyPorts (no strategy→bot)."""
         return NewsStrategyPorts(
@@ -839,6 +862,7 @@ class AutonomousBlueskyBotV2:
             posts=CallablePostFactory(self.formatter.create_post),
             link_preview=CallableLinkPreview(self.create_post_with_link_preview),
             fallback=CallableFallbackPost(self._create_personal_opinion_post),
+            pre_media_quality=self._pre_media_quality,
         )
 
     def _build_image_post_ports(self) -> ImagePostPorts:
@@ -850,6 +874,7 @@ class AutonomousBlueskyBotV2:
                 self.pollinations_ai.generate_image_data
             ),
             image_upload=CallableImageUpload(self.upload_image_data_to_bluesky),
+            pre_media_quality=self._pre_media_quality,
         )
 
     def _build_dynamic_posts_ports(self) -> DynamicPostsPorts:
@@ -1186,7 +1211,11 @@ class AutonomousBlueskyBotV2:
             return profile
 
         async def _restore_login(session: str):
-            return await _login(session_string=session)
+            profile = await _login(session_string=session)
+            await self._atproto_execute(
+                self.bluesky_client.com.atproto.server.refresh_session
+            )
+            return profile
 
         async def _credential_login():
             return await _login(self.handle, self.password)
@@ -1252,6 +1281,11 @@ class AutonomousBlueskyBotV2:
             return await self.post_strategy_registry.resolve(name)()
 
         async def _send_post(post):
+            issues = validate_authenticity(post.text, self.config)
+            if issues:
+                raise OutboundContentError(
+                    "authenticity: " + ", ".join(issues)
+                )
             return await self._atproto_execute(
                 self.bluesky_client.send_post,
                 text=post.text,
@@ -1340,6 +1374,11 @@ class AutonomousBlueskyBotV2:
                 self.session_stats.get("posts_created", 0) + 1,
             ),
             generate_content_hash=self._generate_content_hash,
+            record_publication=lambda data: (
+                self.publication_history.record_publication(data)
+                if getattr(self, "publication_history", None) is not None
+                else None
+            ),
             append_successful_post=lambda data: self.memory.successful_posts.append(
                 data
             ),
@@ -2471,6 +2510,26 @@ class AutonomousBlueskyBotV2:
                 'available': False,
             }
 
+    def _record_post_metric_snapshot(
+        self,
+        post: dict,
+        checkpoint: str,
+        metrics: dict,
+        *,
+        observed_at: Optional[datetime] = None,
+    ) -> bool:
+        written = record_metric_snapshot(
+            post, checkpoint, metrics, observed_at=observed_at
+        )
+        history = getattr(self, "publication_history", None)
+        if written and history is not None:
+            history.record_metric_snapshot(
+                str(post.get("uri") or ""),
+                checkpoint,
+                post["metric_snapshots"][checkpoint],
+            )
+        return written
+
     async def update_posts_with_real_metrics(self) -> None:
         """Refresh recent counters and fill due 24h/7d snapshots."""
         logger.info("📊 Обновление постов реальными метриками...")
@@ -2504,7 +2563,9 @@ class AutonomousBlueskyBotV2:
                     skipped_count += 1
                     continue
                 if checkpoint:
-                    record_metric_snapshot(post, checkpoint, metrics, observed_at=now)
+                    self._record_post_metric_snapshot(
+                        post, checkpoint, metrics, observed_at=now
+                    )
                 post['likes'] = metrics['likes']
                 post['reposts'] = metrics['reposts']
                 post['replies'] = metrics['replies']
@@ -2628,6 +2689,12 @@ class AutonomousBlueskyBotV2:
                 path=str(cfg["state_path"]),
                 mode=str(cfg["mode"]),
             )
+            archive = tracker.ensure_representation()
+            if archive is not None:
+                logger.info(
+                    "Follower cohort representation changed; old state archived: %s",
+                    archive,
+                )
             report = tracker.apply(dids, complete=complete)
             path = write_followers_cohort_daily_report(
                 report, out_dir=str(cfg["reports_dir"])
@@ -2736,7 +2803,7 @@ class AutonomousBlueskyBotV2:
                 )
                 continue
 
-            if can_record_snapshot and record_metric_snapshot(
+            if can_record_snapshot and self._record_post_metric_snapshot(
                 post, checkpoint, metrics, observed_at=now
             ):
                 snapshots_written += 1
@@ -3103,7 +3170,7 @@ class AutonomousBlueskyBotV2:
                 if post.get('uri') != post_uri:
                     continue
 
-                snapshot_written = record_metric_snapshot(
+                snapshot_written = self._record_post_metric_snapshot(
                     post, check_id, performance
                 )
                 post['engagement_rate'] = er

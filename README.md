@@ -99,11 +99,17 @@ python scripts/growth_baseline.py --path . --out reports/growth_baseline.json
 - `window_start` / `window_end` задают границы окна; `session_stats_7d` и `log_metrics_7d` не смешиваются с накопленными `*_all_logs`. Посты, лайки, подписки и ошибки считаются по приращениям нарастающих счётчиков, с учётом ротации логов и новых PID.
 - Даты без часового пояса в `bot.log` интерпретируются в локальной зоне хоста; для другого источника укажите `--log-timezone UTC` или имя IANA-зоны. Поля `session_stats_basis` и `log_naive_utc_offset_hours` фиксируют способ расчёта.
 - Публичные чтения профиля, подписчиков и метрик постов используют `https://public.api.bsky.app`; авторизация и операции записи остаются на основном ATProto-клиенте.
+- Восстановленная ATProto-сессия подтверждается через `refreshSession`. При отозванном refresh-token сохранённая сессия очищается и выполняется обычный credential login, а не ложное успешное восстановление.
 - `follower_cohort` содержит `coverage_matches_profile` и `usable_for_retention`: несовпадающая с фактическим счётчиком когорта не используется для выводов об удержании.
 - `follow_outcomes` отдельно показывает follow-back 7d и `retained_30d`; у незрелых когорт rate равен `null`.
-- `post_performance` агрегирует снимки `likes` / `replies` / `reposts` на 24h и 7d по зрелым постам, включая разрез по форматам и стратегиям. Это совокупная вовлечённость, а не число уникальных людей и не атрибуция подписчиков.
+- `post_performance` агрегирует снимки `likes` / `replies` / `reposts` на 24h и 7d по зрелым постам, включая разрез по форматам и стратегиям. Это совокупная вовлечённость, а не число уникальных людей и не атрибуция подписчиков. Данные объединяются из рабочего state и долговременного журнала, поэтому очистка `successful_posts` не стирает прошлые результаты.
+- `publication_stats_7d` считает уникальные URI подтверждённых публикаций; `session_stats_7d` остаётся независимой диагностикой счётчиков процесса. `post_counter_discrepancy_7d` показывает расхождение, а не подменяет один источник другим. Старые записи `backfill_post` не считаются новыми публикациями.
 
-Снимки 1h/6h/24h/7d хранятся в записях `successful_posts` рабочего state. Ошибка API не записывается как нулевая вовлечённость; 7d-наблюдение не начисляет credit bandit'ам. После рестарта backfill ограничен 10 snapshot-only запросами, а обычное восстановление learning credit продолжается отдельно.
+Снимки 1h/6h/24h/7d хранятся в записях `successful_posts` и дублируются в append-only `reports/publication_events.jsonl`. Журнал также получает каждую подтверждённую ATProto публикацию. Его сбой записи не превращает уже опубликованный пост в ошибку и не вызывает повторную отправку. Ошибка API не записывается как нулевая вовлечённость; 7d-наблюдение не начисляет credit bandit'ам. После рестарта backfill ограничен 10 snapshot-only запросами, а обычное восстановление learning credit продолжается отдельно.
+
+При смене `follower_analytics.mode` старое состояние когорты архивируется рядом с state-файлом и создаётся новый baseline: DID нельзя восстановить из прошлых хешей, поэтому выдуманный churn не рассчитывается. Текущий режим `full` хранит полные DID, а частота запросов и pagination не меняются.
+
+Перед генерацией изображения и загрузкой link preview текст проходит тот же quality pipeline, что и перед публикацией. Дополнительный authenticity guard непосредственно перед `send_post` отклоняет неподтверждённый личный опыт даже при обходе обычной стратегии; обычные мнения без claimed experience разрешены.
 
 ---
 
@@ -140,7 +146,7 @@ bash packaging/sync-opt-from-sot.sh
 |--------|------|
 | `bluesky_bot_v2.py` | Lifecycle, wiring ports, thin delegates |
 | `bot_cycle.py` | Основной цикл |
-| `publish_orchestrator.py` | Оркестрация scheduled post |
+| `publish_orchestrator.py` / `publication_history.py` | Оркестрация scheduled post + долговременный журнал публикаций и метрик |
 | `learning_orchestrator.py` | Bandit pick / credit / safety status |
 | `policy_learner.py` / `engagement_learner.py` | Thompson sampling |
 | `safety_governor.py` / `llm_retro.py` / `follower_tracker.py` | Wave 3 autonomy |
@@ -229,4 +235,4 @@ python -m unittest discover -s tests -v
 
 ---
 
-Последнее обновление: 2026-11-18 (честные временные окна и когорты, снимки собственных постов, оптимизация больших изображений).
+Последнее обновление: 2026-11-25 (authenticity до публикации и media, долговременный журнал метрик, полная follower-когорта, проверка восстановленной ATProto-сессии).

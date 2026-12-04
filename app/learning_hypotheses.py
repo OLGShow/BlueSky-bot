@@ -109,6 +109,24 @@ class HypothesisLedger:
                 due.append(entry)
         return due
 
+    def due_for_expiry(self, now: Optional[datetime] = None) -> list[dict[str, Any]]:
+        """Proposed hypotheses whose review window closed without being applied.
+
+        Dry-run retro patches are never applied, so without this they would
+        stay ``proposed`` forever.
+        """
+        now_utc = _utc_now(now)
+        due: list[dict[str, Any]] = []
+        for entry in self.read_all():
+            if entry.get("status") != "proposed":
+                continue
+            if entry.get("outcome") is not None:
+                continue
+            review_at = _parse_iso(entry.get("review_at"))
+            if review_at is None or now_utc >= review_at:
+                due.append(entry)
+        return due
+
     def mark_outcome(
         self,
         hypothesis_id: str,
@@ -129,6 +147,34 @@ class HypothesisLedger:
             row["review_metrics"] = dict(metrics or {})
             row["rolled_back"] = bool(rolled_back)
             row["status"] = "rolled_back" if rolled_back else f"reviewed_{outcome}"
+            updated = row
+            break
+        if updated is not None:
+            self._rewrite(rows)
+        return updated
+
+    def mark_expired(
+        self,
+        hypothesis_id: str,
+        *,
+        reason: str = "dry_run_not_applied",
+        now: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Expire a still-``proposed`` hypothesis past its review window."""
+        now_utc = _utc_now(now)
+        updated: Optional[dict[str, Any]] = None
+        rows = self.read_all()
+        for row in rows:
+            if row.get("id") != hypothesis_id:
+                continue
+            if row.get("status") != "proposed" or row.get("outcome") is not None:
+                continue
+            row["outcome"] = "expired"
+            row["expire_reason"] = str(reason)
+            row["reviewed_at"] = now_utc.isoformat()
+            row["review_metrics"] = {}
+            row["rolled_back"] = False
+            row["status"] = "expired"
             updated = row
             break
         if updated is not None:

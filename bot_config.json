@@ -445,6 +445,6 @@
     "max_monthly_spend_usd": 10.0,
     "state_path": "llm_spend.json",
     "text_estimate_usd": 0.003,
-    "image_estimate_usd": 0.02
+    "image_estimate_usd": 0.04
   }
 }

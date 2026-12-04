@@ -29,8 +29,8 @@ class OpenRouterAI:
     BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
     IMAGE_URL = "https://openrouter.ai/api/v1/images"
     DEFAULT_MODEL = "openai/gpt-4o-mini"
-    # ~$0.008–0.015/img — fits ~$2–5/mo at a few posts/day
-    DEFAULT_IMAGE_MODEL = "openai/gpt-image-1-mini"
+    # google/gemini-2.5-flash-image via Images API ≈ $0.039/img (Dec 2026)
+    DEFAULT_IMAGE_MODEL = "google/gemini-2.5-flash-image"
 
     # Role keys used by the bot → OpenRouter model ids
     MODELS = {
@@ -90,6 +90,8 @@ class OpenRouterAI:
             "failed_requests": 0,
             "models_used": {},
             "images_generated": 0,
+            "image_requests": 0,
+            "image_failed": 0,
             "image_cost_usd": 0.0,
             "text_cost_usd": 0.0,
             "spend_blocked": 0,
@@ -476,6 +478,7 @@ class OpenRouterAI:
             return None
 
         self.stats["requests_made"] += 1
+        self.stats["image_requests"] += 1
         try:
             logger.debug("OpenRouter image: model=%s prompt=%s...", image_model, prompt[:60])
             image_bytes = await self._generate_image(payload, meter)
@@ -496,6 +499,7 @@ class OpenRouterAI:
             return image_bytes
         except Exception as e:
             self.stats["failed_requests"] += 1
+            self.stats["image_failed"] += 1
             logger.warning("OpenRouter image error: %s", e)
             return None
         finally:
@@ -556,6 +560,11 @@ class OpenRouterAI:
         success_rate = 0.0
         if self.stats["requests_made"] > 0:
             success_rate = (self.stats["successful_requests"] / self.stats["requests_made"]) * 100
+        image_requests = int(self.stats.get("image_requests", 0) or 0)
+        image_failed = int(self.stats.get("image_failed", 0) or 0)
+        image_fail_rate = (
+            round(image_failed / image_requests, 4) if image_requests else 0.0
+        )
         spend = self.spend_cap.summary()
         return {
             "requests_made": self.stats["requests_made"],
@@ -564,6 +573,9 @@ class OpenRouterAI:
             "failed_requests": self.stats["failed_requests"],
             "success_rate": f"{success_rate:.1f}%",
             "images_generated": self.stats["images_generated"],
+            "image_requests": image_requests,
+            "image_failed": image_failed,
+            "image_fail_rate": image_fail_rate,
             "image_cost_usd": round(self.stats.get("image_cost_usd", 0.0), 6),
             "text_cost_usd": round(self.stats.get("text_cost_usd", 0.0), 6),
             "spend_blocked": self.stats.get("spend_blocked", 0),

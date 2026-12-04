@@ -22,7 +22,7 @@ from engagement_learner import (
 )
 from follower_tracker import FollowerTracker
 from learning_guard import LearningGuard, LearningGuardStatus
-from learning_hypotheses import HypothesisLedger
+from learning_hypotheses import HypothesisLedger, _parse_iso as _parse_iso_ts
 from learning_public_report import write_weekly_reports
 from llm_retro import LlmRetro
 from policy_learner import (
@@ -122,6 +122,7 @@ class LearningOrchestrator:
             state_path=retro_cfg.get("state_path", "learning_retro_state.json"),
             report_dir=retro_cfg.get("report_dir", "reports"),
             dry_run=bool(retro_cfg.get("dry_run", False)),
+            interval_days=int(retro_cfg.get("interval_days", 7) or 7),
         )
 
         safety_governor = SafetyGovernor(cfg.get("safety_governor", {}))
@@ -221,15 +222,56 @@ class LearningOrchestrator:
 
         guard_status = self.learning_guard.evaluate(strategy, persist=False)
         open_hyps = []
+        hypotheses_summary: dict[str, Any] = {
+            "total": 0,
+            "open": 0,
+            "overdue": 0,
+            "oldest_overdue_days": 0.0,
+            "expired": 0,
+        }
         try:
-            open_hyps = [
+            all_hyps = self.hypothesis_ledger.read_all()
+            hypotheses_summary["total"] = len(all_hyps)
+            hypotheses_summary["expired"] = sum(
+                1 for h in all_hyps if h.get("status") == "expired"
+            )
+            open_all = [
                 h
-                for h in self.hypothesis_ledger.read_all()
+                for h in all_hyps
                 if h.get("status") in ("applied", "proposed")
                 and h.get("outcome") is None
-            ][-20:]
+            ]
+            hypotheses_summary["open"] = len(open_all)
+            overdue = []
+            oldest_days = 0.0
+            for hyp in open_all:
+                review_at = _parse_iso_ts(hyp.get("review_at"))
+                if review_at is None or review_at > now_utc:
+                    continue
+                overdue.append(hyp)
+                age_days = (now_utc - review_at).total_seconds() / 86400.0
+                oldest_days = max(oldest_days, age_days)
+            hypotheses_summary["overdue"] = len(overdue)
+            hypotheses_summary["oldest_overdue_days"] = round(oldest_days, 2)
+            open_hyps = open_all[-20:]
         except Exception:
             open_hyps = []
+
+        retro_age_days: Optional[float] = None
+        try:
+            retro_age_days = self.llm_retro.days_since_last_run(now=now_utc)
+        except Exception:
+            retro_age_days = None
+        retro_interval = max(1, int(getattr(self.llm_retro, "interval_days", 7) or 7))
+        retro_health = {
+            "age_days": None if retro_age_days is None else round(retro_age_days, 2),
+            "interval_days": retro_interval,
+            "never_ran": retro_age_days is None,
+            "overdue": bool(
+                retro_age_days is not None
+                and retro_age_days > retro_interval + 1
+            ),
+        }
 
         safety_payload = {}
         if safety is not None:
@@ -256,7 +298,9 @@ class LearningOrchestrator:
             },
             "safety": safety_payload,
             "retro": dict(retro or {}),
+            "retro_health": retro_health,
             "hypotheses_open": open_hyps,
+            "hypotheses_summary": hypotheses_summary,
         }
 
     def write_weekly_public_report(
@@ -292,6 +336,30 @@ class LearningOrchestrator:
     ) -> list[dict[str, Any]]:
         """Review applied hypotheses; rollback on fail. Returns outcomes."""
         results: list[dict[str, Any]] = []
+        # Dry-run proposals never get applied; close them once the window ends
+        # instead of leaving them ``proposed`` forever.
+        try:
+            for entry in self.hypothesis_ledger.due_for_expiry(now=now):
+                expired = self.hypothesis_ledger.mark_expired(
+                    str(entry.get("id")),
+                    reason="dry_run_not_applied",
+                    now=now,
+                )
+                if not expired:
+                    continue
+                results.append(expired)
+                try:
+                    self.decision_log.log(
+                        domain="learning",
+                        action="hypothesis_expire",
+                        arm=str(entry.get("id") or ""),
+                        reason="dry_run_not_applied",
+                        context={"patch": entry.get("patch") or {}},
+                    )
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.warning("hypothesis expiry failed: %s", exc)
         try:
             metrics = self.learning_guard.evaluate(
                 self.policy_learner.report(), persist=False

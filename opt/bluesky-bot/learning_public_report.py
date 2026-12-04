@@ -115,6 +115,16 @@ def render_what_we_learned(snapshot: Mapping[str, Any]) -> str:
         )
 
     lines.extend(["", "## Last retro"])
+    health = snap.get("retro_health") or {}
+    if health.get("age_days") is not None:
+        lines.append(
+            f"- last completed run: `{health.get('age_days')}` days ago "
+            f"(interval={health.get('interval_days')}d)"
+        )
+    elif health:
+        lines.append("- last completed run: never")
+    if health.get("overdue"):
+        lines.append("- **retro overdue**: no completed run within interval + 1 day")
     patch = retro.get("patch") or {}
     if patch:
         lines.append(f"- patch keys: `{', '.join(sorted(patch.keys()))}`")
@@ -123,6 +133,17 @@ def render_what_we_learned(snapshot: Mapping[str, Any]) -> str:
             lines.append(f"- skip: {retro.get('skip_reason')}")
     else:
         lines.append("- no patch this week")
+
+    summary = snap.get("hypotheses_summary") or {}
+    if summary:
+        lines.extend(["", "## Hypothesis health"])
+        lines.append(
+            f"- total=`{summary.get('total', 0)}` open=`{summary.get('open', 0)}` "
+            f"overdue=`{summary.get('overdue', 0)}` expired=`{summary.get('expired', 0)}`"
+        )
+        oldest = float(summary.get("oldest_overdue_days") or 0.0)
+        if oldest:
+            lines.append(f"- oldest overdue: `{oldest:.1f}` days")
 
     lines.extend(["", "## Open hypotheses"])
     if hypotheses:

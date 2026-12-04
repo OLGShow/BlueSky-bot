@@ -121,6 +121,9 @@ class RecordingPorts:
     def persist_session(self) -> None:
         self.calls.append("persist")
 
+    async def maybe_run_llm_retro(self) -> None:
+        self.calls.append("retro")
+
 
 class TestBotCycleNoBotImport(unittest.TestCase):
     def test_module_has_no_bluesky_bot_v2_import(self) -> None:
@@ -231,6 +234,45 @@ class TestBotCycleRunnerTick(unittest.TestCase):
         self.assertIn("health", ports.calls)
         self.assertIn("recovery", ports.calls)
         self.assertTrue(result.stop)
+
+    def test_periodic_retro_hook_runs_every_tick(self) -> None:
+        from bot_cycle import BotCycleRunner
+
+        ports = RecordingPorts()
+        fixed_now = datetime(2026, 10, 19, 12, 0, 0)
+
+        asyncio.run(
+            BotCycleRunner(ports).tick(
+                cycle_count=1,
+                last_post_time=fixed_now - timedelta(hours=2),
+                now=lambda: fixed_now,
+            )
+        )
+
+        self.assertEqual(ports.calls.count("retro"), 1)
+
+    def test_failing_retro_hook_does_not_break_tick(self) -> None:
+        from bot_cycle import BotCycleRunner
+
+        class FailingRetroPorts(RecordingPorts):
+            async def maybe_run_llm_retro(self) -> None:
+                self.calls.append("retro")
+                raise RuntimeError("boom")
+
+        ports = FailingRetroPorts()
+        fixed_now = datetime(2026, 10, 19, 12, 0, 0)
+
+        result = asyncio.run(
+            BotCycleRunner(ports).tick(
+                cycle_count=1,
+                last_post_time=fixed_now - timedelta(hours=2),
+                now=lambda: fixed_now,
+            )
+        )
+
+        self.assertIn("retro", ports.calls)
+        self.assertFalse(result.stop)
+
 
 
 if __name__ == "__main__":

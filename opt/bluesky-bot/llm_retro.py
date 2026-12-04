@@ -109,10 +109,12 @@ class LlmRetro:
         state_path: str = "learning_retro_state.json",
         report_dir: str = "reports",
         dry_run: bool = False,
+        interval_days: int = 7,
     ) -> None:
         self.state_path = str(state_path)
         self.report_dir = str(report_dir)
         self.dry_run = bool(dry_run)
+        self.interval_days = max(1, int(interval_days or 7))
 
     def _load_state(self) -> dict[str, Any]:
         if not os.path.isfile(self.state_path):
@@ -145,7 +147,7 @@ class LlmRetro:
     def should_run(
         self,
         now: Optional[datetime] = None,
-        interval_days: int = 7,
+        interval_days: Optional[int] = None,
     ) -> bool:
         """True if never ran, or last run is older than ``interval_days``."""
         now_utc = _utc_now(now)
@@ -153,8 +155,34 @@ class LlmRetro:
         last = _parse_iso(state.get("last_ran") or state.get("last_run_at"))
         if last is None:
             return True
-        interval = max(1, int(interval_days))
+        if interval_days is None:
+            interval = self.interval_days
+        else:
+            interval = max(1, int(interval_days))
         return now_utc >= last + timedelta(days=interval)
+
+    def days_since_last_run(self, now: Optional[datetime] = None) -> Optional[float]:
+        """Age of the last completed run in days; ``None`` if never ran."""
+        state = self._load_state()
+        last = _parse_iso(state.get("last_ran") or state.get("last_run_at"))
+        if last is None:
+            return None
+        return max(0.0, (_utc_now(now) - last).total_seconds() / 86400.0)
+
+    def attempted_today(self, now: Optional[datetime] = None) -> bool:
+        """Storm guard: one retro attempt per UTC day, even across restarts."""
+        state = self._load_state()
+        last_attempt = _parse_iso(state.get("last_attempt"))
+        if last_attempt is None:
+            return False
+        return last_attempt.date() == _utc_now(now).date()
+
+    def mark_attempt(self, now: Optional[datetime] = None) -> None:
+        """Record an attempt before the LLM call so crashes do not retry-storm."""
+        now_utc = _utc_now(now)
+        state = self._load_state()
+        state["last_attempt"] = now_utc.isoformat()
+        self._save_state(state)
 
     def mark_ran(self, now: Optional[datetime] = None) -> None:
         now_utc = _utc_now(now)

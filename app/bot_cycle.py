@@ -83,6 +83,8 @@ class BotCyclePorts(Protocol):
 
     async def maybe_refresh_follower_cohort(self, cycle_count: int = 0) -> None: ...
 
+    async def maybe_run_llm_retro(self) -> None: ...
+
 
 @dataclass
 class CallableBotCyclePorts:
@@ -118,6 +120,8 @@ class CallableBotCyclePorts:
     _persist_session: Callable[[], None]
     # W1-006: optional; default no-op so hermetic cycle tests stay unchanged.
     _maybe_refresh_follower_cohort: Optional[Callable[[int], Awaitable[None]]] = None
+    # W1.1: optional periodic weekly-retro hook; the bot self-throttles to 1/day.
+    _maybe_run_llm_retro: Optional[Callable[[], Awaitable[None]]] = None
 
     def update_heartbeat(self) -> None:
         self._update_heartbeat()
@@ -217,6 +221,12 @@ class CallableBotCyclePorts:
         if hook is None:
             return
         await hook(cycle_count)
+
+    async def maybe_run_llm_retro(self) -> None:
+        hook = self._maybe_run_llm_retro
+        if hook is None:
+            return
+        await hook()
 
 
 @dataclass
@@ -349,5 +359,14 @@ class BotCycleRunner:
         cohort_hook = getattr(ports, "maybe_refresh_follower_cohort", None)
         if cohort_hook is not None:
             await cohort_hook(cycle_count)
+
+        # W1.1: periodic weekly retro so it runs without a process restart.
+        # The bot throttles this to one attempt per day.
+        retro_hook = getattr(ports, "maybe_run_llm_retro", None)
+        if retro_hook is not None:
+            try:
+                await retro_hook()
+            except Exception as exc:
+                logger.error("Periodic llm_retro failed: %s", exc)
 
         return TickResult(last_post_time=updated_last_post, stop=False)

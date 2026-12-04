@@ -480,7 +480,7 @@ class AutonomousBlueskyBotV2:
                 "OpenRouter AI primary (%s), text=%s, image=%s",
                 bot_language.upper(),
                 getattr(self.pollinations_ai, 'model_id', 'openai/gpt-4o-mini'),
-                getattr(self.pollinations_ai, 'image_model_id', 'openai/gpt-image-1-mini'),
+                getattr(self.pollinations_ai, 'image_model_id', 'google/gemini-2.5-flash-image'),
             )
         else:
             self.pollinations_ai = PollinationsAI(
@@ -978,10 +978,32 @@ class AutonomousBlueskyBotV2:
             len(self.rss_manager.get_probation_urls()),
         )
 
+    def _daily_session_stats(self) -> dict:
+        """Session counters plus provider health (image fail rate, spend)."""
+        stats = dict(self.session_stats)
+        provider = getattr(self, "pollinations_ai", None)
+        if provider is None or not hasattr(provider, "get_statistics"):
+            return stats
+        try:
+            ai = provider.get_statistics() or {}
+        except Exception:
+            return stats
+        stats["ai"] = {
+            "provider": ai.get("provider"),
+            "image_model": ai.get("image_model"),
+            "images_generated": ai.get("images_generated"),
+            "image_requests": ai.get("image_requests"),
+            "image_failed": ai.get("image_failed"),
+            "image_fail_rate": ai.get("image_fail_rate"),
+            "spend_usd_month": ai.get("spend_usd_month"),
+            "spend_cap_usd": ai.get("spend_cap_usd"),
+        }
+        return stats
+
     def _generate_and_save_daily_report(self) -> None:
         """Daily report + AB persist + dry-run flush (DRY-001)."""
         self.daily_reporting.generate_and_save(
-            self.session_stats,
+            self._daily_session_stats(),
             self.memory,
             self.config,
             ab_results=self.ab_engine.results,
@@ -1432,6 +1454,7 @@ class AutonomousBlueskyBotV2:
             _emergency_recovery=self.emergency_recovery,
             _persist_session=self._persist_session,
             _maybe_refresh_follower_cohort=self.maybe_refresh_follower_cohort,
+            _maybe_run_llm_retro=self.maybe_run_llm_retro,
         )
 
     def _build_content_ports(self) -> ContentPorts:
@@ -2863,8 +2886,46 @@ class AutonomousBlueskyBotV2:
         if not retro or not getattr(self, "_llm_retro_enabled", False):
             return
         interval = int(getattr(self, "_llm_retro_interval_days", 7) or 7)
-        if not retro.should_run(interval_days=interval):
+
+        # W1.1 storm guard: at most one due-check/attempt per UTC day. The
+        # periodic cycle hook calls this often; restart loops must not re-run
+        # the LLM reflection repeatedly.
+        today = datetime.now(timezone.utc).date()
+        if getattr(self, "_llm_retro_checked_date", None) == today:
             return
+        self._llm_retro_checked_date = today
+
+        if retro.attempted_today():
+            logger.info("🧠 retro_skipped: already attempted today")
+            return
+        if not retro.should_run(interval_days=interval):
+            logger.debug("🧠 retro_skipped: not due yet")
+            return
+
+        age_days = retro.days_since_last_run()
+        if age_days is not None and age_days > interval + 1:
+            logger.warning(
+                "🧠 retro_overdue: last completed run %.1f days ago (interval=%sd)",
+                age_days,
+                interval,
+            )
+            try:
+                if orch is not None and getattr(orch, "decision_log", None):
+                    orch.decision_log.log(
+                        domain="retro",
+                        action="overdue",
+                        reason=f"last_run_age_days={age_days:.1f}",
+                    )
+            except Exception:
+                pass
+        logger.info(
+            "🧠 retro_due: age_days=%s interval=%sd",
+            "never" if age_days is None else f"{age_days:.1f}",
+            interval,
+        )
+        # Persist the attempt before the LLM call so a crash cannot storm.
+        retro.mark_attempt()
+        logger.info("🧠 retro_started")
 
         # Close the loop on prior hypotheses before proposing a new patch.
         if orch is not None:
@@ -3024,7 +3085,7 @@ class AutonomousBlueskyBotV2:
                 logger.warning("weekly public report failed: %s", exc)
 
         logger.info(
-            "🧠 LLM retro: patch_keys=%s applied=%s dry_run=%s skip=%s report=%s",
+            "🧠 retro_completed: patch_keys=%s applied=%s dry_run=%s skip=%s report=%s",
             sorted(patch.keys()) if patch else [],
             applied,
             retro.dry_run,

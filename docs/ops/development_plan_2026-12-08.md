@@ -26,8 +26,8 @@
 | W1. Контур обучения | ✅ | periodic retro из `BotCycleRunner.tick`, guard 1/сутки, expiry `proposed`-гипотез, `retro_health` в weekly report |
 | W2. Изображения | ✅ | `google/gemini-2.5-flash-image`, проверено 10/10 на хосте, `image_fail_rate` в статистике |
 | W3.1. Качество контента | ✅ | source_url из link-card считается источником, TRUTHFULNESS RULES в промптах, счётчики отказов |
-| W4. Аналитика когорты | ✅ код, ⏳ не задеплоен | `a8c3898`, `15d17f9`: `coverage_gap_reason`, порог 0.98, retention только на зрелой когорте, follow-back по источнику/теме, 11 тестов |
-| W3.2. Контентный эксперимент | ✅ инструменты, ⏳ не запущен | `8a62103`: `docs/ops/content_experiment.md`, `scripts/content_experiment_report.py`, 10 тестов |
+| W4. Аналитика когорты | ✅ задеплоено 08.12 | `a8c3898`, `15d17f9`: `coverage_gap_reason`, порог 0.98, retention только на зрелой когорте, follow-back по источнику/теме, 11 тестов. Деплой: `follower_analytics.py` (sha256 `568ecfd0…`), бэкап `backups/2026-12-08-pre-w4/`, рестарт, health-check OK |
+| W3.2. Контентный эксперимент | ✅ запущен 08.12 | `8a62103`: `docs/ops/content_experiment.md`, `scripts/content_experiment_report.py`, 10 тестов. Baseline на проде: 573 поста, отчёты `content_experiment_2026-12-08.json/.md` |
 | W5.1. Конфиги | ✅ задеплоено | `/etc/bot_config.json` удалён как ложный SoT (бэкап на хосте), `build-deb.sh`/`conffiles` поправлены, `docs/ops/configuration.md` |
 | W5.3. Мониторинг | ✅ задеплоено | `scripts/prod_health_check.sh` + `app/health_report.py` (9 проверок), `docs/ops/monitoring.md`, пороги heartbeat 120/240 мин, локальное/UTC время разбирается корректно |
 
@@ -53,20 +53,18 @@
 ## 4. Оставшиеся задачи
 
 ### P0 (сделать в ближайший релиз)
-1. **Деплой W4:** скопировать `follower_analytics.py` на прод, `systemctl restart bluesky-bot`, проверить health-check/heartbeat/Traceback, обновить манифест.
-2. **Запустить отчёт W3.2 на проде:**
-   `python3 scripts/content_experiment_report.py --events /opt/bluesky-bot/reports/publication_events.jsonl --out-dir /opt/bluesky-bot/reports`
-   (не требует рестарта; зафиксировать baseline перед стартом эксперимента).
+1. ~~**Деплой W4**~~ ✅ 08.12: `follower_analytics.py` скопирован на прод, рестарт, health-check OK (heartbeat свежий, NRestarts=0, Traceback нет). Манифест: `reports/deploy_manifest_2026-12-08-w4.json`.
+2. ~~**Запустить отчёт W3.2 на проде**~~ ✅ 08.12: `content_experiment_report.py` задеплоен в `/opt/bluesky-bot/scripts/`, baseline — 573 поста (24h: format_a 47 / format_b 50; 7d format_b = 13 постов, статистически незрелый).
 
 ### P1 (наблюдение, 14 дней)
 3. **W3.2 эксперимент форматов** по `docs/ops/content_experiment.md`: format_a = практический разбор/чеклист, format_b = аргументированное мнение с вопросом. Метрики 24h/7d: replies/post, reposts/post, доля постов с обсуждением. Цели: ≥0.25, ≥0.08, ≥25%.
 4. **W4 follow-эксперимент:** сравнить `suggestions` vs `timeline` по follow-back 48h/7d, темы culture/climate/tech/ai; не увеличивать объём follow. Цели: 48h ≥10%, 7d ≥6%.
-5. **Мониторинг:** ежедневный `prod_health_check.sh` (cron `*/15` или раз в день), проверить срабатывание алертов вручную.
+5. **Мониторинг:** ✅ cron `*/15` установлен 08.12: `prod_health_check.sh` + сэмплирование памяти/диска в `reports/memory_profile.log` (проверено — записи идут). ⚠️ Webhook алертов не настроен (`HEALTH_WEBHOOK_URL` пуст), поэтому срабатывание уведомлений проверить нельзя, пока не задан получатель.
 
 ### P2 (по данным наблюдения)
-6. Cohort coverage: диагностировать gap 2085/2745 (pagination/api_limit/blocked/deleted) до ≥98%.
-7. Память: 7-дневный профиль; при пике >450 МБ поднять `MemoryMax` до 640 МБ или уменьшить кэши.
-8. Диск: 28.7% свободно, следить при росте `bot.log`.
+6. **Cohort coverage:** ⚠️ диагностировано 08.12 — gap структурный (~24%), не pagination. Живой замер: `followersCount=2753`, `getFollowers`=2090 уникальных за 27 страниц (курсор исчерпан, дублей 0, gap 663). Все 26 снапшотов с 25.11 `complete=True`, размер стабильно 2060→2090; бот никого не блокирует (ledger: только like/follow/repost). Вероятно, AppView скрывает из `getFollowers` заблокировавших/удалённых/деактивированных, но `followersCount` их считает. Вывод: цель ≥98% через `getFollowers`, скорее всего, недостижима, и retention-gate 0.98 навсегда закроется — нужно решение по порогу или источнику ожидаемого числа. Дополнительно: `bluesky_bot_v2.py` не передаёт `profile_count`/`coverage_gap_reason` в `tracker.apply`, поэтому W4-причины не запишутся без правки бота (прод-версия бота от 04.12, репо ушло вперёд → нужен следующий runtime-релиз).
+7. **Память:** 08.12 после рестарта 171 МБ при лимите 512 МБ, пик 175.8 МБ; в journal прошлого инстанса был пик 512 МБ. 7-дневный профиль собирается cron (каждые 15 мин). `MemoryMax` не менять до данных профиля.
+8. **Диск:** 28.7% свободно (1.9 ГБ), `bot.log` ~9.5 МБ + ротация (`.1`/`.2` по 20 МБ) — роста нет.
 
 ---
 

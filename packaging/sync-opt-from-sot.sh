@@ -52,6 +52,7 @@ PYFILES=(
     follower_analytics.py
     follower_tracker.py
     growth_engine.py
+    health_report.py
     health_service.py
     heartbeat_monitor.py
     media_service.py

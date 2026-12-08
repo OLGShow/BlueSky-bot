@@ -16,8 +16,8 @@ The configuration system uses a clear separation of concerns:
 - Should be edited only through system management (e.g., `sudo nano /etc/bluesky-bot/.env`)
 - Primary mechanism for system configuration
 
-## `/opt/bluesky-bot/.env` (Dotenv Override)
-- **Secondary dotenv file** that can override values from `/etc/bluesky-bot/.env`
+## `/opt/bluesky-bot/.env` (Secondary dotenv)
+- **Secondary dotenv (no override)** that applies only variables not already set by systemd
 - Loaded with `dotenv` with `override=False`, meaning it cannot override critical system variables
 - Used for environment-specific overrides without modifying the main system configuration
 - Helpful for development or testing environments where local overrides are needed

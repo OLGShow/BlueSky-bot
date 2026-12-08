@@ -1,13 +1,13 @@
 Package: bluesky-bot
-Version: 3.1.21
+Version: 3.1.22
 Architecture: all
 Maintainer: OLGShow <olg@example.com>
 Depends: python3 (>= 3.10), python3-venv, python3-pip
-Filename: pool/bluesky-bot_3.1.21_all.deb
-Size: 160060
-MD5sum: 95bb0c2c76e9503959238b88280f4801
-SHA1: b68ca85bc12d9a660ced8f188993c591e712e381
-SHA256: 8c2eb65905e88b533772b9c99a165a2125a163aa440147c447c887ce195108a4
+Filename: pool/bluesky-bot_3.1.22_all.deb
+Size: 187934
+MD5sum: a49789541aad2a99bb2d47af00814058
+SHA1: abeaa2b84b5c9efe32ec6973d13d136d390e901d
+SHA256: 2959fb351e9d3421c3b11580a0b0a3fb74085a2863e965d2fd157a4c212b08c0
 Section: net
 Priority: optional
 Homepage: https://github.com/OLGShow/BlueSky-bot

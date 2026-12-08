@@ -25,9 +25,13 @@ W4 additions
   ``coverage_gap_reason`` (one of ``pagination`` / ``blocked`` /
   ``deleted`` / ``api_limit`` / ``unknown``).
 * Retention gating: ``usable_for_retention`` is ``true`` only when the
-  coverage ratio is >= ``min_coverage_for_retention`` (default 0.98) and
+  coverage ratio is >= ``min_coverage_for_retention`` (default 0.70) and
   the cohort is mature (history span >= 30 days). Otherwise it is
   ``false`` with a machine-readable reason in ``retention_ready_reason``.
+  The coverage gate is a regression guard, not a representativeness
+  target: ``followersCount`` includes accounts the public ``getFollowers``
+  view never returns (blocked/deleted/deactivated), so ~0.76 is the
+  structural ceiling observed on this account.
 * Old state files (schema v1 without the new fields) still load.
 """
 
@@ -68,7 +72,7 @@ DEFAULT_EVERY_N_CYCLES = 50
 DEFAULT_MAX_PAGES = 8
 DEFAULT_PAGE_SIZE = 100
 
-# Coverage gap reasons (W4)
+# Coverage-gap reasons (W4)
 COVERAGE_GAP_REASONS = frozenset({
     "pagination",
     "blocked",
@@ -76,7 +80,10 @@ COVERAGE_GAP_REASONS = frozenset({
     "api_limit",
     "unknown",
 })
-DEFAULT_MIN_COVERAGE_FOR_RETENTION = 0.98
+# Regression guard, not a representativeness target: profile followersCount
+# includes accounts getFollowers never returns, so observed coverage is ~0.76.
+# A drop below 0.70 means the visible cohort itself is shrinking unexpectedly.
+DEFAULT_MIN_COVERAGE_FOR_RETENTION = 0.70
 MIN_COHORT_MATURITY_DAYS = 30
 
 IdSet = set[str]

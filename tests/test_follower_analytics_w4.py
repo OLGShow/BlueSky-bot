@@ -123,7 +123,7 @@ def test_retention_eligible():
 def test_retention_coverage_below_threshold():
     history = _mature_history(MIN_COHORT_MATURITY_DAYS)
     result = compute_retention_readiness(
-        coverage_ratio=0.95,
+        coverage_ratio=0.60,
         complete=True,
         history=history,
         min_coverage=DEFAULT_MIN_COVERAGE_FOR_RETENTION,
@@ -132,6 +132,19 @@ def test_retention_coverage_below_threshold():
     assert result["retention_ready_reason"].startswith(
         "coverage_below_threshold"
     )
+
+
+def test_retention_accepts_structural_coverage():
+    """Observed getFollowers coverage (~0.76) must not block retention."""
+    history = _mature_history(MIN_COHORT_MATURITY_DAYS)
+    result = compute_retention_readiness(
+        coverage_ratio=0.7592,
+        complete=True,
+        history=history,
+        min_coverage=DEFAULT_MIN_COVERAGE_FOR_RETENTION,
+    )
+    assert result["usable_for_retention"] is True
+    assert result["coverage_ok"] is True
 
 
 def test_retention_not_mature():

@@ -36,7 +36,7 @@ Reports are written to `reports/health_YYYY-MM-DD.json` and contain:
 - `HEALTH_WEBHOOK_URL`: optional generic webhook; receives the health report JSON on CRITICAL
 - `HEALTH_TELEGRAM_TOKEN` / `HEALTH_TELEGRAM_CHAT_ID`: optional Telegram delivery on CRITICAL
 
-Alert credentials live in `/etc/bluesky-bot/health_alert.env` (root, mode 600) and are sourced by the root cron entry. Current Telegram target is DM `406622691`; the `bot_Sky` group (`-5559909182`) is not reachable until the bot is added to it.
+Alert credentials live in `/etc/bluesky-bot/health_alert.env` (root, mode 600) and are sourced by the root cron entry. Current Telegram target is DM `406622691` — alerts go directly to the user through the bot; the `bot_Sky` group is not used.
 
 ## Notes
 - Heartbeat must be updated regularly (default warn >10min, critical >30min)

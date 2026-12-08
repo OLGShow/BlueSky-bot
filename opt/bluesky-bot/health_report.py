@@ -42,8 +42,13 @@ from pathlib import Path
 SERVICE_NAME = "bluesky-bot"
 DEFAULT_BOT_DIR = "/opt/bluesky-bot"
 DEFAULT_MEMORY_MAX_MB = 512.0
-HEARTBEAT_WARN_MIN = 10.0
-HEARTBEAT_CRITICAL_MIN = 30.0
+# Производственный цикл бота идёт с паузой ~72 минуты; heartbeat обновляется
+# в начале каждого tick. Нормальный возраст heartbeat на проде ~30–110 мин,
+# поэтому пороги: WARN после 2 циклов, CRITICAL после 4 циклов.
+_HEARTBEAT_WARN_MIN_ENV = os.environ.get("HEARTBEAT_WARN_MIN")
+_HEARTBEAT_CRITICAL_MIN_ENV = os.environ.get("HEARTBEAT_CRITICAL_MIN")
+HEARTBEAT_WARN_MIN = float(_HEARTBEAT_WARN_MIN_ENV) if _HEARTBEAT_WARN_MIN_ENV else 120.0
+HEARTBEAT_CRITICAL_MIN = float(_HEARTBEAT_CRITICAL_MIN_ENV) if _HEARTBEAT_CRITICAL_MIN_ENV else 240.0
 RETRO_WARN_DAYS = 8.0
 RETRO_CRITICAL_DAYS = 10.0
 GUARD_DROP_PCT = 35.0
@@ -58,12 +63,23 @@ _TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
 _ISO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
 # Keywords for image request lines and failed image generation lines.
-_IMAGE_REQUEST_KWS = ("generate_image", "image request", "images_generated")
+# English keywords are kept for compatibility; Russian keywords match the
+# real bot.log patterns:
+#   success: "✅ Изображение для поста типа '<type>' сгенерировано."
+#   fail:    "⚠️ Не удалось сгенерировать изображение для '<type>', публикуем только текст."
+_IMAGE_REQUEST_KWS = (
+    "generate_image",
+    "image request",
+    "images_generated",
+    "изображение",
+    "сгенерировано",
+)
 _IMAGE_FAIL_KWS = (
     "image_failed",
     "image generation failed",
     "image exhausted",
     "image generation error",
+    "не удалось сгенерировать изображение",
 )
 
 
@@ -81,11 +97,20 @@ def report_dir() -> Path:
 
 
 def _now() -> datetime:
+    """Return naive local datetime (for comparing with naive log timestamps)."""
+    return datetime.now()
+
+
+def _now_utc() -> datetime:
+    """Return aware UTC datetime (for comparing with aware stored timestamps)."""
     return datetime.now(timezone.utc)
 
 
 def _parse_log_line_time(line: str):
-    """Return aware datetime for a log line, or None if no timestamp."""
+    """Return naive datetime for a log line, or None if no timestamp.
+    Naive timestamps from the host are interpreted as local time; callers
+    compare with _now() (also naive local), so no tzinfo is attached here.
+    """
     match = _TS_RE.match(line)
     if not match:
         match = _ISO_RE.match(line)
@@ -94,7 +119,7 @@ def _parse_log_line_time(line: str):
                 return datetime.strptime(
                     match.group(1) + "T" + match.group(2),
                     "%Y-%m-%dT%H:%M:%S",
-                ).replace(tzinfo=timezone.utc)
+                )
             except ValueError:
                 return None
         return None
@@ -102,7 +127,7 @@ def _parse_log_line_time(line: str):
     try:
         return datetime.strptime(
             date_part + " " + time_part, "%Y-%m-%d %H:%M:%S"
-        ).replace(tzinfo=timezone.utc)
+        )
     except ValueError:
         return None
 
@@ -150,10 +175,9 @@ def check_heartbeat() -> dict:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             first_line = handle.readline().strip()
-        # Parse ISO timestamp; naive datetimes are treated as UTC.
+        # Parse ISO timestamp; naive datetimes are treated as local time.
         last_ts = datetime.fromisoformat(first_line.replace("Z", "+00:00"))
-        if last_ts.tzinfo is None:
-            last_ts = last_ts.replace(tzinfo=timezone.utc)
+        # last_ts is already naive, no tzinfo handling needed
         age_minutes = (_now() - last_ts).total_seconds() / 60.0
         if age_minutes > HEARTBEAT_CRITICAL_MIN:
             return {
@@ -273,12 +297,12 @@ def check_image_fail_rate() -> dict:
             "details": {"failures": failures, "total": 0, "fail_rate": None},
         }
     fail_rate = failures / total
-    if fail_rate > 0.5:
+    if fail_rate > 0.2:
         level = "WARN"
-        message = f"Image fail rate {fail_rate:.0%} > 50%"
+        message = f"Image fail rate {fail_rate:.0%} > 20%"
     else:
         level = "OK"
-        message = f"Image fail rate {fail_rate:.0%} (<= 50%)"
+        message = f"Image fail rate {fail_rate:.0%} (<= 20%)"
     return {
         "level": level,
         "message": message,
@@ -305,10 +329,13 @@ def check_retro_age() -> dict:
                 "message": "No last_ran in learning_retro_state.json",
                 "details": {"age_days": None},
             }
-        last_ts = datetime.fromisoformat(str(last_ran).replace("Z", "+00:00"))
-        if last_ts.tzinfo is None:
-            last_ts = last_ts.replace(tzinfo=timezone.utc)
-        age_days = max(0.0, (_now() - last_ts).total_seconds() / 86400.0)
+        last_ts = datetime.fromisoformat(str(last_ran).replace("Z", ""))
+        if last_ts.tzinfo is not None:
+            # Aware timestamp (e.g. stored in UTC) → compare with UTC now
+            age_days = max(0.0, (_now_utc() - last_ts).total_seconds() / 86400.0)
+        else:
+            # Naive timestamp → treat as local time, compare with naive now
+            age_days = max(0.0, (_now() - last_ts).total_seconds() / 86400.0)
         if age_days > RETRO_CRITICAL_DAYS:
             return {
                 "level": "CRITICAL",

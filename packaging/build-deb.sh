@@ -97,6 +97,7 @@ PYFILES=(
     learning_guard.py
     learning_hypotheses.py
     learning_public_report.py
+    health_report.py
     verify_bot.py
 )
 

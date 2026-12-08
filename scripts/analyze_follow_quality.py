@@ -8,6 +8,10 @@ Writes ``reports/follow_quality_YYYY-MM-DD.json`` with reason/source counts
 and a retention section (placeholders until ≥7d cohort history exists;
 optional rough proxy when ever_seen / churned_history are available).
 
+Also computes follow-back 48h / 7d by source (suggestions / timeline) and
+by topic (culture / climate / tech / ai / …), marking groups whose sample
+is below ``MIN_SAMPLE_FOR_RATE`` as insufficient.
+
 Hermetic: missing/empty inputs produce a valid report (no network).
 Does not modify bot config or dry_run.
 
@@ -16,6 +20,7 @@ Usage:
   python scripts/analyze_follow_quality.py \\
     --decisions reports/agent_decisions.jsonl \\
     --cohort-state learning_followers_cohort.json \\
+    --follow-outcomes follow_outcomes.json \\
     --out reports/follow_quality_2026-10-27.json
 """
 from __future__ import annotations
@@ -35,7 +40,10 @@ if str(APP_DIR) not in sys.path:
 
 KNOWN_REASONS = ("quality_ok", "keyword", "liked_enough")
 KNOWN_SOURCES = ("suggestions", "timeline")
+KNOWN_TOPICS = ("culture", "climate", "tech", "ai")
 MIN_HISTORY_DAYS_FOR_FULL_JOIN = 7
+# Groups below this sample size get rate=None and a warning flag.
+MIN_SAMPLE_FOR_RATE = 30
 
 RETENTION_NOTE = (
     "Full retention join (48h / 7d) needs ≥7d of cohort snapshot history; "
@@ -99,6 +107,19 @@ def load_follow_decisions(path: Path) -> list[dict[str, Any]]:
             continue
         out.append(row)
     return out
+
+
+def load_follow_outcomes(path: Path) -> list[dict[str, Any]]:
+    """Parse follow_outcomes.json state → list of outcome events."""
+    if not path.is_file():
+        return []
+    payload = _load_json(path)
+    if not isinstance(payload, Mapping):
+        return []
+    events = payload.get("events")
+    if not isinstance(events, list):
+        return []
+    return [dict(e) for e in events if isinstance(e, dict) and e.get("did")]
 
 
 def _context_did(row: Mapping[str, Any]) -> str:
@@ -310,16 +331,93 @@ def retention_proxy(
     }
 
 
+def _window_rate_outcomes(
+    events: list[Mapping[str, Any]], hours: int, now: datetime
+) -> dict[str, Any]:
+    """Follow-back conversion within ``hours`` for a set of outcome events."""
+    matured = []
+    converted = 0
+    for event in events:
+        followed = _parse_ts(event.get("followed_at"))
+        if followed is None or (now - followed).total_seconds() < hours * 3600:
+            continue
+        matured.append(event)
+        follow_back = _parse_ts(event.get("follow_back_at"))
+        if followed and follow_back and (follow_back - followed).total_seconds() <= hours * 3600:
+            converted += 1
+    rate = round(converted / len(matured), 4) if matured else None
+    if matured and len(matured) < MIN_SAMPLE_FOR_RATE:
+        rate = None
+        insufficient = True
+    else:
+        insufficient = False
+    return {
+        "matured": len(matured),
+        "follow_back": converted,
+        "rate": rate,
+        "insufficient_sample": insufficient,
+    }
+
+
+def follow_back_by_source_and_topic(
+    events: list[Mapping[str, Any]], *, now: Optional[datetime] = None
+) -> dict[str, Any]:
+    """Compute follow-back 48h / 7d by source and topic.
+
+    Returns a dict keyed by source (suggestions / timeline / unknown) with
+    per-topic metrics, each annotated with ``insufficient_sample`` when
+    the group size is below :data:`MIN_SAMPLE_FOR_RATE`.
+    """
+    ref = now or datetime.now(timezone.utc)
+    events_by_source: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        source = str(event.get("source") or "unknown").strip() or "unknown"
+        events_by_source.setdefault(source, []).append(event)
+
+    result: dict[str, Any] = {}
+    for source, group in sorted(events_by_source.items()):
+        topic_groups: dict[str, list[dict[str, Any]]] = {}
+        for event in group:
+            topic = str(event.get("topic") or "_other").strip() or "_other"
+            topic_groups.setdefault(topic, []).append(event)
+
+        by_topic: dict[str, Any] = {}
+        for topic, topic_group in sorted(topic_groups.items()):
+            total = len(topic_group)
+            rate_48h = _window_rate_outcomes(topic_group, 48, ref)
+            rate_7d = _window_rate_outcomes(topic_group, 168, ref)
+            by_topic[topic] = {
+                "events": total,
+                "follow_back_48h": rate_48h,
+                "follow_back_7d": rate_7d,
+            }
+
+        total_source = len(group)
+        rate_48h_all = _window_rate_outcomes(group, 48, ref)
+        rate_7d_all = _window_rate_outcomes(group, 168, ref)
+        result[source] = {
+            "events": total_source,
+            "follow_back_48h": rate_48h_all,
+            "follow_back_7d": rate_7d_all,
+            "by_topic": by_topic,
+        }
+
+    return result
+
+
 def build_report(
     *,
     decisions_path: Path,
     cohort_state_path: Path,
     reports_dir: Path,
+    follow_outcomes_path: Path,
     out_date: str,
 ) -> dict[str, Any]:
     events = load_follow_decisions(decisions_path)
     cohort = load_cohort_bundle(cohort_state_path, reports_dir=reports_dir)
     retention = retention_proxy(events, cohort)
+    outcomes = load_follow_outcomes(follow_outcomes_path)
+    follow_back = follow_back_by_source_and_topic(outcomes)
 
     return {
         "generated_at": _utc_now_iso(),
@@ -332,6 +430,7 @@ def build_report(
         "counts_by_source": count_by_source(events),
         "retention_note": RETENTION_NOTE,
         "retention": retention,
+        "follow_back_by_source_and_topic": follow_back,
         "cohort": {
             "loaded": bool(cohort.get("loaded")),
             "updated_at": cohort.get("updated_at"),
@@ -367,6 +466,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Path to learning_followers_cohort.json",
     )
     ap.add_argument(
+        "--follow-outcomes",
+        type=Path,
+        default=Path("follow_outcomes.json"),
+        help="Path to follow_outcomes.json state file (default: follow_outcomes.json)",
+    )
+    ap.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -393,6 +498,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     report = build_report(
         decisions_path=args.decisions,
         cohort_state_path=args.cohort_state,
+        follow_outcomes_path=args.follow_outcomes,
         reports_dir=reports_dir,
         out_date=out_date,
     )

@@ -18,6 +18,17 @@ Two representation modes for the stored ID sets:
 Fetch / pagination / backoff live on the bot (W1-006): hard page limit,
 ``_atproto_execute`` retries, rare cadence via ``follower_analytics.every_n_cycles``.
 This module stays pure math + state + daily report write helper.
+
+W4 additions
+------------
+* Coverage-gap diagnostics: every missed follower is classified into a
+  ``coverage_gap_reason`` (one of ``pagination`` / ``blocked`` /
+  ``deleted`` / ``api_limit`` / ``unknown``).
+* Retention gating: ``usable_for_retention`` is ``true`` only when the
+  coverage ratio is >= ``min_coverage_for_retention`` (default 0.98) and
+  the cohort is mature (history span >= 30 days). Otherwise it is
+  ``false`` with a machine-readable reason in ``retention_ready_reason``.
+* Old state files (schema v1 without the new fields) still load.
 """
 
 from __future__ import annotations
@@ -56,6 +67,17 @@ MAX_EVER_SEEN = 100_000
 DEFAULT_EVERY_N_CYCLES = 50
 DEFAULT_MAX_PAGES = 8
 DEFAULT_PAGE_SIZE = 100
+
+# Coverage gap reasons (W4)
+COVERAGE_GAP_REASONS = frozenset({
+    "pagination",
+    "blocked",
+    "deleted",
+    "api_limit",
+    "unknown",
+})
+DEFAULT_MIN_COVERAGE_FOR_RETENTION = 0.98
+MIN_COHORT_MATURITY_DAYS = 30
 
 IdSet = set[str]
 StateDict = dict[str, Any]
@@ -147,6 +169,10 @@ def empty_state(
         "churned_history": [],
         # Rolling classification history (daily-ish reports).
         "history": [],
+        # Coverage gap tracking (W4)
+        "coverage_gap_reasons": {},
+        # Retention threshold configuration (W4)
+        "min_coverage_for_retention": DEFAULT_MIN_COVERAGE_FOR_RETENTION,
     }
 
 
@@ -192,6 +218,15 @@ def normalize_state(raw: Optional[Mapping[str, Any]] = None) -> StateDict:
             if isinstance(item, dict):
                 cleaned.append(dict(item))
         state["history"] = cleaned[-MAX_HISTORY:]
+    # Backward compatibility: load new W4 fields if present
+    if isinstance(raw.get("coverage_gap_reasons"), Mapping):
+        state["coverage_gap_reasons"] = dict(raw["coverage_gap_reasons"])
+    try:
+        state["min_coverage_for_retention"] = float(
+            raw.get("min_coverage_for_retention", DEFAULT_MIN_COVERAGE_FOR_RETENTION)
+        )
+    except (TypeError, ValueError):
+        state["min_coverage_for_retention"] = DEFAULT_MIN_COVERAGE_FOR_RETENTION
     return state
 
 
@@ -227,6 +262,8 @@ def serialize_state(state: Mapping[str, Any]) -> StateDict:
         "ever_seen": sorted(normalized["ever_seen"]),
         "churned_history": sorted(normalized["churned_history"]),
         "history": list(normalized.get("history") or []),
+        "coverage_gap_reasons": dict(sorted(normalized.get("coverage_gap_reasons", {}).items())),
+        "min_coverage_for_retention": normalized.get("min_coverage_for_retention", DEFAULT_MIN_COVERAGE_FOR_RETENTION),
     }
 
 
@@ -289,6 +326,101 @@ def _trim_ever_seen(ever: IdSet, curr: IdSet, churned_hist: IdSet) -> IdSet:
     return keep
 
 
+# ---------------------------------------------------------------------------
+# W4 retention readiness helpers
+# ---------------------------------------------------------------------------
+
+
+def _history_span_days(history: list[Any]) -> float:
+    """Days between first and last timestamped history rows."""
+    stamps: list[datetime] = []
+    for item in history:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            dt = datetime.fromisoformat(
+                str(item.get("ts", "")).replace("Z", "+00:00")
+            )
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            stamps.append(dt)
+        except (TypeError, ValueError):
+            continue
+    if len(stamps) < 2:
+        return 0.0
+    stamps.sort()
+    return max(0.0, (stamps[-1] - stamps[0]).total_seconds() / 86400.0)
+
+
+def is_cohort_mature(
+    history: list[Any], *, min_days: int = MIN_COHORT_MATURITY_DAYS
+) -> bool:
+    """Check if cohort has at least ``min_days`` of continuous history."""
+    if not isinstance(history, list):
+        return False
+    return _history_span_days(history) >= min_days
+
+
+def compute_retention_readiness(
+    coverage_ratio: Optional[float],
+    *,
+    complete: bool,
+    history: list[Any],
+    min_coverage: float = DEFAULT_MIN_COVERAGE_FOR_RETENTION,
+) -> dict[str, Any]:
+    """Compute retention readiness (W4) from coverage ratio and history.
+
+    ``usable_for_retention`` is ``True`` only when the coverage ratio is
+    >= ``min_coverage`` AND the cohort history span is >=
+    ``MIN_COHORT_MATURITY_DAYS``. Otherwise ``False`` with a reason.
+    """
+    min_coverage = float(min_coverage)
+
+    if not complete:
+        return {
+            "usable_for_retention": False,
+            "retention_ready_reason": "incomplete_snapshot",
+            "coverage_ok": None,
+            "mature": is_cohort_mature(history),
+        }
+
+    coverage_ok: bool
+    if coverage_ratio is None:
+        # No profile count supplied; assume full coverage.
+        coverage_ok = True
+    else:
+        coverage_ok = bool(coverage_ratio >= min_coverage)
+
+    mature = is_cohort_mature(history)
+
+    usable_for_retention = bool(coverage_ok and mature)
+    if not usable_for_retention:
+        if not coverage_ok:
+            retention_reason = (
+                f"coverage_below_threshold ({coverage_ratio:.4f} < {min_coverage})"
+            )
+        elif not mature:
+            retention_reason = (
+                f"cohort_not_mature ({_history_span_days(history):.1f}d < {MIN_COHORT_MATURITY_DAYS}d)"
+            )
+        else:
+            retention_reason = "unknown"
+
+    return {
+        "usable_for_retention": bool(usable_for_retention),
+        "retention_ready_reason": (
+            None if usable_for_retention else retention_reason
+        ),
+        "coverage_ok": bool(coverage_ok),
+        "mature": bool(mature),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Snapshot application
+# ---------------------------------------------------------------------------
+
+
 def apply_snapshot(
     state: Optional[Mapping[str, Any]],
     current_dids: Iterable[str],
@@ -296,6 +428,8 @@ def apply_snapshot(
     *,
     sample_size: int = DEFAULT_SAMPLE_SIZE,
     complete: bool = True,
+    profile_count: Optional[int] = None,
+    coverage_gap_reason: Optional[str] = None,
 ) -> tuple[StateDict, ReportDict]:
     """Apply a complete follower snapshot; skip classification when partial.
 
@@ -310,6 +444,15 @@ def apply_snapshot(
         ISO timestamp for the report row; defaults to UTC now.
     sample_size:
         Max ids to include per class in ``*_sample`` report fields.
+    complete:
+        Whether the snapshot represents a complete pagination pass.
+    profile_count:
+        The total follower count from the profile API (for coverage
+        calculation). If None, coverage ratio is unknown (assumed full).
+    coverage_gap_reason:
+        Reason for the coverage gap when ``profile_count`` exceeds
+        ``len(current_dids)``: one of ``pagination`` / ``blocked`` /
+        ``deleted`` / ``api_limit`` / ``unknown``.
 
     Returns
     -------
@@ -341,6 +484,11 @@ def apply_snapshot(
             "new_sample": [],
             "returned_sample": [],
             "churned_sample": [],
+            "profile_count": profile_count,
+            "coverage_ratio": None,
+            "coverage_gap_reason": coverage_gap_reason,
+            "usable_for_retention": False,
+            "retention_ready_reason": "incomplete_snapshot",
         }
     ever_seen = set(st["ever_seen"])
     churned_hist = set(st["churned_history"])
@@ -366,6 +514,13 @@ def apply_snapshot(
             "new_sample": [],
             "returned_sample": [],
             "churned_sample": [],
+            "profile_count": profile_count,
+            "coverage_ratio": (
+                None if profile_count is None else (len(curr) / profile_count if profile_count > 0 else 1.0)
+            ),
+            "coverage_gap_reason": None,
+            "usable_for_retention": False,
+            "retention_ready_reason": "baseline",
         }
         history = list(st.get("history") or [])
         history.append(
@@ -400,7 +555,35 @@ def apply_snapshot(
     st["churned_history"] = sorted(churned_hist)
     st["updated_at"] = stamp
 
-    report = {
+    # Track coverage gap reason (W4): each missed follower (when we know
+    # the total via ``profile_count``) maps to a canonical reason.
+    if coverage_gap_reason and coverage_gap_reason in COVERAGE_GAP_REASONS:
+        st["coverage_gap_reasons"][stamp] = coverage_gap_reason
+        if len(st["coverage_gap_reasons"]) > MAX_HISTORY:
+            sorted_items = sorted(st["coverage_gap_reasons"].items())
+            st["coverage_gap_reasons"] = dict(sorted_items[-MAX_HISTORY:])
+
+    # Calculate coverage ratio (W4)
+    coverage_ratio: Optional[float]
+    if profile_count is not None:
+        if profile_count > 0:
+            coverage_ratio = len(curr) / profile_count
+        else:
+            coverage_ratio = 1.0
+    else:
+        # Unknown expected count; assume full coverage.
+        coverage_ratio = None
+
+    min_coverage = float(
+        st.get("min_coverage_for_retention", DEFAULT_MIN_COVERAGE_FOR_RETENTION)
+    )
+
+    # Validate coverage_gap_reason for report (only canonical reasons).
+    report_gap_reason = (
+        coverage_gap_reason if coverage_gap_reason in COVERAGE_GAP_REASONS else None
+    )
+
+    report: ReportDict = {
         "ts": stamp,
         "mode": mode,
         "complete": True,
@@ -415,7 +598,22 @@ def apply_snapshot(
         "new_sample": _sample(new_ids, sample_size),
         "returned_sample": _sample(returned_ids, sample_size),
         "churned_sample": _sample(churned_ids, sample_size),
+        "profile_count": profile_count,
+        "coverage_ratio": coverage_ratio,
+        "coverage_gap_reason": report_gap_reason,
+        "usable_for_retention": False,
+        "retention_ready_reason": None,
     }
+
+    # Compute retention readiness using W4 rules.
+    readiness = compute_retention_readiness(
+        coverage_ratio,
+        complete=True,
+        history=st.get("history") or [],
+        min_coverage=min_coverage,
+    )
+    report["usable_for_retention"] = readiness["usable_for_retention"]
+    report["retention_ready_reason"] = readiness["retention_ready_reason"]
 
     history = list(st.get("history") or [])
     history.append(
@@ -493,6 +691,14 @@ def parse_follower_analytics_config(
         page_size = DEFAULT_PAGE_SIZE
     state_path = str(cfg.get("state_path") or DEFAULT_STATE_PATH).strip()
     reports_dir = str(cfg.get("reports_dir") or DEFAULT_REPORTS_DIR).strip()
+    # W4: min_coverage_for_retention config
+    try:
+        min_coverage = float(
+            cfg.get("min_coverage_for_retention", DEFAULT_MIN_COVERAGE_FOR_RETENTION)
+        )
+        min_coverage = max(0.0, min(1.0, min_coverage))
+    except (TypeError, ValueError):
+        min_coverage = DEFAULT_MIN_COVERAGE_FOR_RETENTION
     return {
         "enabled": bool(cfg.get("enabled", False)),
         "every_n_cycles": every_n,
@@ -501,6 +707,7 @@ def parse_follower_analytics_config(
         "mode": mode,
         "state_path": state_path or DEFAULT_STATE_PATH,
         "reports_dir": reports_dir or DEFAULT_REPORTS_DIR,
+        "min_coverage_for_retention": min_coverage,
     }
 
 
@@ -568,6 +775,8 @@ class FollowerCohortTracker:
         sample_size: int = DEFAULT_SAMPLE_SIZE,
         complete: bool = True,
         persist: bool = True,
+        profile_count: Optional[int] = None,
+        coverage_gap_reason: Optional[str] = None,
     ) -> ReportDict:
         """Apply snapshot, update in-memory state, optionally persist."""
         self.state, report = apply_snapshot(
@@ -576,6 +785,8 @@ class FollowerCohortTracker:
             ts,
             sample_size=sample_size,
             complete=complete,
+            profile_count=profile_count,
+            coverage_gap_reason=coverage_gap_reason,
         )
         if persist:
             self.save()

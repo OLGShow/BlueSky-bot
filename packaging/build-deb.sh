@@ -118,7 +118,6 @@ cp "$REPO_ROOT/bot_config.json"   "$STAGE/opt/bluesky-bot/"
 
 # Conffiles must exist in package payload for dpkg-deb
 cp "$REPO_ROOT/env.example" "$STAGE/etc/bluesky-bot/.env"
-cp "$REPO_ROOT/bot_config.json" "$STAGE/etc/bluesky-bot/bot_config.json"
 
 # --- systemd unit ---
 # SoT: systemd/bluesky-bot.service

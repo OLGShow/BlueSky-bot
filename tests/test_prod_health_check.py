@@ -83,10 +83,10 @@ class TestProdHealthCheckOK(ProdHealthCheckTestBase):
         self.assertEqual(retro["level"], "OK")
 
     def test_heartbeat_warn_and_critical(self) -> None:
-        self.write_heartbeat(minutes_ago=20.0)
+        self.write_heartbeat(minutes_ago=120.0)
         hb = check_heartbeat()
         self.assertEqual(hb["level"], "WARN")
-        self.write_heartbeat(minutes_ago=40.0)
+        self.write_heartbeat(minutes_ago=240.0)
         hb = check_heartbeat()
         self.assertEqual(hb["level"], "CRITICAL")
 
@@ -103,6 +103,17 @@ class TestProdHealthCheckOK(ProdHealthCheckTestBase):
         self.write_retro(age_days=11.0)
         retro = check_retro_age()
         self.assertEqual(retro["level"], "CRITICAL")
+
+    def test_retro_age_aware_utc(self) -> None:
+        """Aware UTC timestamp 2 days back → age ≈ 2.0 days regardless of host TZ."""
+        ts_utc = datetime.now(timezone.utc) - timedelta(days=2)
+        (self.bot_dir / "learning_retro_state.json").write_text(
+            json.dumps({"last_ran": ts_utc.isoformat()}),
+            encoding="utf-8",
+        )
+        retro = check_retro_age()
+        self.assertEqual(retro["level"], "OK")
+        self.assertAlmostEqual(retro["details"]["age_days"], 2.0, delta=0.05)
 
 
 class TestProdHealthCheckMissing(unittest.TestCase):

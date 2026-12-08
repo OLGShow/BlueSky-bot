@@ -42,8 +42,13 @@ from pathlib import Path
 SERVICE_NAME = "bluesky-bot"
 DEFAULT_BOT_DIR = "/opt/bluesky-bot"
 DEFAULT_MEMORY_MAX_MB = 512.0
-HEARTBEAT_WARN_MIN = 10.0
-HEARTBEAT_CRITICAL_MIN = 30.0
+# Производственный цикл бота идёт с паузой ~72 минуты; heartbeat обновляется
+# в начале каждого tick. Нормальный возраст heartbeat на проде ~30–110 мин,
+# поэтому пороги: WARN после 2 циклов, CRITICAL после 4 циклов.
+_HEARTBEAT_WARN_MIN_ENV = os.environ.get("HEARTBEAT_WARN_MIN")
+_HEARTBEAT_CRITICAL_MIN_ENV = os.environ.get("HEARTBEAT_CRITICAL_MIN")
+HEARTBEAT_WARN_MIN = float(_HEARTBEAT_WARN_MIN_ENV) if _HEARTBEAT_WARN_MIN_ENV else 120.0
+HEARTBEAT_CRITICAL_MIN = float(_HEARTBEAT_CRITICAL_MIN_ENV) if _HEARTBEAT_CRITICAL_MIN_ENV else 240.0
 RETRO_WARN_DAYS = 8.0
 RETRO_CRITICAL_DAYS = 10.0
 GUARD_DROP_PCT = 35.0
@@ -92,7 +97,13 @@ def report_dir() -> Path:
 
 
 def _now() -> datetime:
+    """Return naive local datetime (for comparing with naive log timestamps)."""
     return datetime.now()
+
+
+def _now_utc() -> datetime:
+    """Return aware UTC datetime (for comparing with aware stored timestamps)."""
+    return datetime.now(timezone.utc)
 
 
 def _parse_log_line_time(line: str):
@@ -320,8 +331,11 @@ def check_retro_age() -> dict:
             }
         last_ts = datetime.fromisoformat(str(last_ran).replace("Z", ""))
         if last_ts.tzinfo is not None:
-            last_ts = last_ts.replace(tzinfo=None)
-        age_days = max(0.0, (_now() - last_ts).total_seconds() / 86400.0)
+            # Aware timestamp (e.g. stored in UTC) → compare with UTC now
+            age_days = max(0.0, (_now_utc() - last_ts).total_seconds() / 86400.0)
+        else:
+            # Naive timestamp → treat as local time, compare with naive now
+            age_days = max(0.0, (_now() - last_ts).total_seconds() / 86400.0)
         if age_days > RETRO_CRITICAL_DAYS:
             return {
                 "level": "CRITICAL",

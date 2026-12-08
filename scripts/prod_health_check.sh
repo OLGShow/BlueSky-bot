@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Read-only prod health check for the BlueSky bot host.
-# Bash is only a thin wrapper: all parsing/checks live in app/health_report.py
-# (python3 is allowed; no third-party dependencies).
+# Bash is only a thin wrapper: resolves health_report.py across three layouts:
+#   1. dev repo: $REPO_ROOT/app/health_report.py
+#   2. flat prod:     $REPO_ROOT/health_report.py
+#   3. alternative:  $BOT_DIR/health_report.py
+# Then runs that file (python3). No third-party deps.
 #
 # Usage: bash scripts/prod_health_check.sh
 # Env overrides: BOT_DIR (default /opt/bluesky-bot),
@@ -19,9 +22,32 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 export BOT_DIR REPORT_DIR
 
+# Resolve health_report.py across possible layouts.
+HEALTH_REPORT_PATHS=(
+    "$REPO_ROOT/app/health_report.py"
+    "$REPO_ROOT/health_report.py"
+    "$BOT_DIR/health_report.py"
+)
+HEALTH_REPORT_PATH=""
+for p in "${HEALTH_REPORT_PATHS[@]}"; do
+    if [[ -f "$p" ]]; then
+        HEALTH_REPORT_PATH="$p"
+        break
+    fi
+done
+
+if [[ -z "$HEALTH_REPORT_PATH" ]]; then
+    echo "ERROR: health_report.py not found in any of:" >&2
+    echo "  $REPO_ROOT/app/health_report.py" >&2
+    echo "  $REPO_ROOT/health_report.py" >&2
+    echo "  $BOT_DIR/health_report.py" >&2
+    exit 1
+fi
+
+export HEALTH_REPORT_PATH
 # Run the health check module (prints human-readable summary).
 set +e
-python3 "$REPO_ROOT/app/health_report.py"
+python3 "$HEALTH_REPORT_PATH"
 RC=$?
 set -e
 

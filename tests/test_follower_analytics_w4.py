@@ -17,6 +17,7 @@ from follower_analytics import (  # noqa: E402
     DEFAULT_MIN_COVERAGE_FOR_RETENTION,
     MIN_COHORT_MATURITY_DAYS,
     apply_snapshot,
+    classify_coverage_gap,
     compute_retention_readiness,
     empty_state,
     load_state,
@@ -299,3 +300,18 @@ def test_load_follow_outcomes_reads_events(tmp_path):
     assert len(events) == 1
     assert events[0]["source"] == "suggestions"
     assert events[0]["topic"] == "culture"
+
+
+def test_classify_coverage_gap():
+    assert (
+        classify_coverage_gap(complete=False, observed=10, profile_count=100)
+        == "pagination"
+    )
+    assert (
+        classify_coverage_gap(complete=True, observed=76, profile_count=100)
+        == "unknown"
+    )
+    assert classify_coverage_gap(complete=True, observed=100, profile_count=100) is None
+    assert classify_coverage_gap(complete=True, observed=101, profile_count=100) is None
+    assert classify_coverage_gap(complete=True, observed=76, profile_count=None) is None
+    assert classify_coverage_gap(complete=True, observed=76, profile_count="bad") is None

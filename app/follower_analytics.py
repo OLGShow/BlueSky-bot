@@ -421,6 +421,32 @@ def compute_retention_readiness(
 # ---------------------------------------------------------------------------
 
 
+def classify_coverage_gap(
+    *,
+    complete: bool,
+    observed: int,
+    profile_count: Optional[int],
+) -> Optional[str]:
+    """Pick a canonical coverage-gap reason for a follower snapshot.
+
+    ``pagination`` means the fetch stopped before exhausting the cursor.
+    A complete pass that still returned fewer ids than the profile count
+    cannot tell blocked/deleted/deactivated accounts apart from the public
+    API surface, so it reports ``unknown``. Returns ``None`` when there is
+    no known gap.
+    """
+    if not complete:
+        return "pagination"
+    if profile_count is None:
+        return None
+    try:
+        expected = int(profile_count)
+        seen = int(observed)
+    except (TypeError, ValueError):
+        return None
+    return "unknown" if expected > seen else None
+
+
 def apply_snapshot(
     state: Optional[Mapping[str, Any]],
     current_dids: Iterable[str],

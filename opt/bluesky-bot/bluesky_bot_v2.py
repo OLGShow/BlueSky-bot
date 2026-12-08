@@ -47,6 +47,7 @@ from post_performance import (
 )
 from follower_analytics import (
     FollowerCohortTracker,
+    classify_coverage_gap,
     parse_follower_analytics_config,
     write_followers_daily_report,
 )
@@ -2727,6 +2728,11 @@ class AutonomousBlueskyBotV2:
 
         try:
             complete = bool(getattr(self, "_last_followers_fetch_complete", False))
+            profile_count = (
+                await self.refresh_followers_count()
+                if getattr(self, "handle", None)
+                else None
+            )
             tracker = FollowerCohortTracker(
                 path=str(cfg["state_path"]),
                 mode=str(cfg["mode"]),
@@ -2737,7 +2743,16 @@ class AutonomousBlueskyBotV2:
                     "Follower cohort representation changed; old state archived: %s",
                     archive,
                 )
-            report = tracker.apply(dids, complete=complete)
+            report = tracker.apply(
+                dids,
+                complete=complete,
+                profile_count=profile_count,
+                coverage_gap_reason=classify_coverage_gap(
+                    complete=complete,
+                    observed=len(dids),
+                    profile_count=profile_count,
+                ),
+            )
             path = write_followers_cohort_daily_report(
                 report, out_dir=str(cfg["reports_dir"])
             )

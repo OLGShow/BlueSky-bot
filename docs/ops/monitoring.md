@@ -46,3 +46,12 @@ Alert credentials live in `/etc/bluesky-bot/health_alert.env` (root, mode 600) a
 - Disk free <15% = WARN, <10% = CRITICAL
 - Memory >90% = WARN, swap >200 MB = WARN
 - NRestarts > 0 = WARN
+
+## Trends monitor («Актуальное»)
+`scripts/trends_monitor.py` runs every 2 hours from cron (root):
+- snapshots the official `app.bsky.unspecced.getTrends` list to `reports/trends_history.jsonl`;
+- writes the current list + diff to `reports/trends_latest.json`;
+- pulls a few posts from each top trend feed;
+- sends a Telegram digest only when the list changed (new or rising topics), so it does not spam.
+
+The bot itself engages with trend feeds (`trends.use_for_engagement: true`, max 3 relevance-gated likes per cycle) and uses live trends for trending commentary posts. Credentials come from `/etc/bluesky-bot/health_alert.env`.

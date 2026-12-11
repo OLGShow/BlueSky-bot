@@ -400,7 +400,7 @@
     "limit": 15,
     "cache_minutes": 45,
     "use_for_posts": true,
-    "use_for_engagement": false,
+    "use_for_engagement": true,
     "deny_keywords": [],
     "allow_categories": [],
     "min_post_count": 0,

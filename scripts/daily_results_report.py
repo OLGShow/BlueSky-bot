@@ -90,7 +90,8 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        # Bot-written timestamps (ledger, post records) are naive local time.
+        parsed = parsed.astimezone(timezone.utc)
     return parsed.astimezone(timezone.utc)
 
 
@@ -118,6 +119,9 @@ def collect_audience(bot_dir: Path, day: date) -> dict[str, Any]:
     out: dict[str, Any] = {
         "followers": None,
         "net": None,
+        "new": None,
+        "churned": None,
+        "returned": None,
         "cohort_size": None,
         "growth_7d": None,
         "per_day_7d": None,
@@ -147,6 +151,9 @@ def collect_audience(bot_dir: Path, day: date) -> dict[str, Any]:
     if isinstance(daily, Mapping):
         out["net"] = _int(daily.get("net"))
         out["cohort_size"] = _int(daily.get("curr_size"))
+        out["new"] = _int(daily.get("new"))
+        out["churned"] = _int(daily.get("churned"))
+        out["returned"] = _int(daily.get("returned"))
     return out
 
 
@@ -163,9 +170,17 @@ def collect_follow(bot_dir: Path, day: date) -> dict[str, Any]:
             follow_back += _int(stats.get("follow_back")) or 0
         return follow_back / matured if matured else None
 
+    by_source: dict[str, Optional[float]] = {}
+    for source, data in rates.items():
+        stats = (data or {}).get("follow_back_48h") or {}
+        matured = _int(stats.get("matured")) or 0
+        follow_back = _int(stats.get("follow_back")) or 0
+        by_source[str(source)] = (follow_back / matured) if matured else None
+
     return {
         "follow_back_48h": overall("follow_back_48h"),
         "follow_back_7d": overall("follow_back_7d"),
+        "by_source_48h": by_source,
         "events_total": _int(quality.get("follow_events_total")),
         "counts_by_source": quality.get("counts_by_source") or {},
     }
@@ -399,6 +414,14 @@ def render_message(report: Mapping[str, Any], *, limit: int = TELEGRAM_TEXT_LIMI
         net = audience.get("net")
         net_txt = f" ({net:+d} за день)" if isinstance(net, int) else ""
         audience_lines.append(f"• Подписчики: {audience['followers']}{net_txt}")
+    if audience.get("new") is not None or audience.get("churned") is not None:
+        gross = (
+            f"• За день: +{audience.get('new') or 0} новых · "
+            f"−{audience.get('churned') or 0} отписавшихся"
+        )
+        if audience.get("returned"):
+            gross += f" · {audience['returned']} вернулись"
+        audience_lines.append(gross)
     if audience.get("growth_7d") is not None:
         per_day = audience.get("per_day_7d")
         suffix = f" ({per_day:.1f}/день)" if per_day is not None else ""
@@ -410,6 +433,14 @@ def render_message(report: Mapping[str, Any], *, limit: int = TELEGRAM_TEXT_LIMI
             f"• Follow-back: 48ч {_pct_text(follow.get('follow_back_48h'))} · "
             f"7д {_pct_text(follow.get('follow_back_7d'))}"
         )
+    by_source = follow.get("by_source_48h") or {}
+    source_parts = [
+        f"{name} {rate * 100:.1f}%"
+        for name, rate in sorted(by_source.items())
+        if rate is not None
+    ]
+    if source_parts:
+        audience_lines.append("• 48ч по источникам: " + " · ".join(source_parts))
     sections.append(("audience", _SECTION_PRIORITY["audience"], _section("👥 Аудитория", audience_lines)))
 
     content_lines = []

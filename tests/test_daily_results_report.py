@@ -47,7 +47,7 @@ def test_collect_audience_profile_growth_and_cohort(tmp_path):
     )
     _write_json(
         tmp_path / "reports" / "followers_daily_2026-12-08.json",
-        {"curr_size": 2090, "net": 2, "new": 4, "churned": 2},
+        {"curr_size": 2090, "net": 2, "new": 4, "returned": 1, "churned": 2},
     )
 
     result = drr.collect_audience(tmp_path, DAY)
@@ -55,6 +55,9 @@ def test_collect_audience_profile_growth_and_cohort(tmp_path):
     assert result["followers"] == 2100
     assert result["net"] == 2
     assert result["cohort_size"] == 2090
+    assert result["new"] == 4
+    assert result["churned"] == 2
+    assert result["returned"] == 1
     assert result["growth_7d"] == 100
     assert result["per_day_7d"] == pytest.approx(100 / 7)
 
@@ -80,6 +83,8 @@ def test_collect_follow_back_rates_aggregated_across_sources(tmp_path):
 
     assert result["follow_back_48h"] == pytest.approx(0.07)
     assert result["follow_back_7d"] is None
+    assert result["by_source_48h"]["suggestions"] == pytest.approx(6 / 90)
+    assert result["by_source_48h"]["timeline"] == pytest.approx(1 / 10)
     assert result["events_total"] == 574
 
 
@@ -192,11 +197,18 @@ def _full_report() -> dict:
         "audience": {
             "followers": 2100,
             "net": 2,
+            "new": 4,
+            "churned": 2,
+            "returned": 1,
             "growth_7d": 100,
             "per_day_7d": 14.3,
             "cohort_size": 2090,
         },
-        "follow": {"follow_back_48h": 0.07, "follow_back_7d": 0.05},
+        "follow": {
+            "follow_back_48h": 0.07,
+            "follow_back_7d": 0.05,
+            "by_source_48h": {"suggestions": 0.06, "timeline": 0.15},
+        },
         "content": {
             "posts_today": 2,
             "formats_today": {"format_a": 1, "format_b": 1},
@@ -247,6 +259,8 @@ def test_render_contains_sections_and_escapes_html():
 
     assert "Результаты за 2026-12-08" in text
     assert "👥 Аудитория" in text
+    assert "отписавшихся" in text
+    assert "48ч по источникам" in text
     assert "🩺 Здоровье" in text
     assert "💡 Выводы" in text
     assert "&lt;bad&gt;" in text
@@ -255,9 +269,9 @@ def test_render_contains_sections_and_escapes_html():
 
 
 def test_render_truncates_low_priority_sections_first():
-    text = drr.render_message(_full_report(), limit=250)
+    text = drr.render_message(_full_report(), limit=400)
 
-    assert len(text) <= 250
+    assert len(text) <= 400
     assert text.startswith("📊")
     assert "Аудитория" in text
     assert "💡 Выводы" not in text

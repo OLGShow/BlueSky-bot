@@ -173,6 +173,22 @@ def test_collect_health_falls_back_to_latest_report(tmp_path):
     assert result["memory_current"] == 104857600
 
 
+def test_collect_trends_from_monitor_snapshot(tmp_path):
+    _write_json(
+        tmp_path / "reports" / "trends_latest.json",
+        {
+            "ts": "2026-12-08T10:00:00+00:00",
+            "changes": {"new": ["Topic B"], "dropped": [], "rising": []},
+            "items": [{"display_name": "Topic A"}, {"display_name": "Topic B"}],
+        },
+    )
+
+    result = drr.collect_trends(tmp_path)
+
+    assert result["topics"] == ["Topic A", "Topic B"]
+    assert result["new"] == ["Topic B"]
+
+
 def test_collect_spend_delta(tmp_path):
     _write_json(
         tmp_path / "llm_spend.json",
@@ -244,6 +260,11 @@ def _full_report() -> dict:
             "memory_current": 150000000,
         },
         "spend": {"month": "2026-12", "spent": 0.9, "cap": 10.0, "calls": 206, "delta": 0.05},
+        "trends": {
+            "topics": ["Topic A", "Topic B"],
+            "new": ["Topic B"],
+            "updated": "2026-12-08T10:00:00+00:00",
+        },
         "learning": {
             "mean_reward": 0.145,
             "credit_mass": 271.1,
@@ -261,6 +282,7 @@ def test_render_contains_sections_and_escapes_html():
     assert "👥 Аудитория" in text
     assert "отписавшихся" in text
     assert "48ч по источникам" in text
+    assert "🔥 Актуальное" in text
     assert "🩺 Здоровье" in text
     assert "💡 Выводы" in text
     assert "&lt;bad&gt;" in text

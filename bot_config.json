@@ -311,7 +311,12 @@
   },
   "scheduling": {
     "timezone": "UTC",
-    "active_windows": [],
+    "active_windows": [
+      [
+        4,
+        16
+      ]
+    ],
     "quiet_hours": [],
     "engagement_quiet_hours": [
       2,

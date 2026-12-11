@@ -275,6 +275,31 @@ class TestTrendingCommentaryStrategy(unittest.TestCase):
         self.assertIsNone(result.image_blob)
         self.assertEqual(upload.calls, [])
 
+    def test_trending_context_posts_ground_prompt(self) -> None:
+        from strategies.ports import ViralPostsPorts
+        from strategies.viral_posts import TrendingCommentaryStrategy
+
+        ports, posts, prompt, gen, upload, content, viral = _make_viral_ports()
+
+        async def context():
+            return {
+                "theme": "AI pricing",
+                "posts": ["PS6 price might rise", "GPU costs are up"],
+            }
+
+        grounded = ViralPostsPorts(
+            content=ports.content,
+            image=ports.image,
+            viral_prompts=ports.viral_prompts,
+            trending_context=context,
+        )
+        result = asyncio.run(TrendingCommentaryStrategy(grounded).create())
+
+        self.assertEqual(result.content_type, "trending_commentary")
+        self.assertIn("AI pricing", content.calls[0][0])
+        self.assertIn("PS6 price might rise", content.calls[0][0])
+        self.assertIn("GPU costs are up", content.calls[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()

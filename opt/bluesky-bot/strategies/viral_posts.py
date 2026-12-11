@@ -37,6 +37,28 @@ async def _resolve_trending_theme(
             pass
     return random.choice(list(TRENDING_THEMES))
 
+
+async def _resolve_trending_context(
+    ports: ViralPostsPorts,
+) -> tuple[str, list[str]]:
+    """Prefer trend label + what people post about it; else theme only."""
+    provider = getattr(ports, "trending_context", None)
+    if provider is not None:
+        try:
+            data = await provider()
+        except Exception:
+            data = None
+        if isinstance(data, Mapping):
+            theme = str(data.get("theme") or "").strip()
+            posts = [
+                " ".join(str(text).split())[:220]
+                for text in (data.get("posts") or [])
+                if str(text).strip()
+            ]
+            if theme:
+                return theme, posts[:5]
+    return await _resolve_trending_theme(ports), []
+
 # Stable config / learning / A/B / registry keys (do not rename).
 VIRAL_HOT_TAKE_STRATEGY_NAME = "_create_viral_hot_take"
 TRENDING_COMMENTARY_STRATEGY_NAME = "_create_trending_commentary"
@@ -93,11 +115,21 @@ def _build_hot_take_fallback(selected_topic: str) -> Dict[str, str]:
     }
 
 
-def _build_trending_prompt(selected_theme: str) -> str:
+def _build_trending_prompt(
+    selected_theme: str, context_posts: Sequence[str] = ()
+) -> str:
+    context = ""
+    if context_posts:
+        excerpts = "\n".join(f"            - {text}" for text in context_posts[:5])
+        context = (
+            "\n            What people are posting about it right now:\n"
+            f"{excerpts}\n"
+            "            Ground the post in this conversation; do not invent facts.\n"
+        )
     return f"""
             Create ONE concise social post about the current Bluesky topic: "{selected_theme}".
             {build_authenticity_prompt()}
-            Tie it to tech, AI, creators, or culture without empty newsjacking.
+{context}            Tie it to tech, AI, creators, or culture without empty newsjacking.
             Return ONLY JSON with keys "post_text" and "hashtags".
             post_text: 180-230 chars, concrete angle, one clear implication.
             hashtags: empty or at most 2 specific English tags starting with #.
@@ -167,11 +199,11 @@ class TrendingCommentaryStrategy:
 
     async def create(self) -> Any:
         """Produce a trending commentary post (image when generation succeeds)."""
-        selected_theme = await _resolve_trending_theme(self._ports)
+        selected_theme, context_posts = await _resolve_trending_context(self._ports)
 
         async def content_creator() -> Optional[Mapping[str, Any]]:
             return await self._ports.content.generate(
-                _build_trending_prompt(selected_theme),
+                _build_trending_prompt(selected_theme, context_posts),
                 model_key="powerful",
             )
 

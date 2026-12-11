@@ -209,6 +209,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--posts-per-topic", type=int, default=2)
     parser.add_argument("--chat-id", default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--notify",
+        action="store_true",
+        help="send a Telegram digest (default: silent, history only)",
+    )
     parser.add_argument("--always", action="store_true", help="notify even without changes")
     args = parser.parse_args(argv)
 
@@ -253,6 +258,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(digest)
 
     if args.dry_run:
+        return 0
+    if not args.notify:
         return 0
     if not (args.always or changes["new"] or changes["rising"]):
         print("no changes; not notifying")

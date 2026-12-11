@@ -568,12 +568,19 @@ class ViralPostsPorts:
 
     ``pick_trending_theme`` — optional live «Актуальные» label; ``None``/empty
     falls back to static ``TRENDING_THEMES``.
+
+    ``trending_context`` — optional provider returning ``{"theme": str,
+    "posts": [str, ...]}`` with recent posts from that trend's feed; preferred
+    over ``pick_trending_theme`` so posts are grounded in the conversation.
     """
 
     content: StructuredContentPort
     image: ImagePostPorts
     viral_prompts: ViralPromptsPort
     pick_trending_theme: Optional[Callable[[], Awaitable[Optional[str]]]] = None
+    trending_context: Optional[
+        Callable[[], Awaitable[Mapping[str, Any]]]
+    ] = None
 
 
 # --- Soft-fail / duplicate fallback (SOFT-001…003) ---

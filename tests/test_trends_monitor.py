@@ -183,11 +183,11 @@ def test_main_notifies_only_on_changes(tmp_path, monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
 
-    assert tm.main(["--bot-dir", str(tmp_path)]) == 0  # first snapshot: no changes
+    assert tm.main(["--bot-dir", str(tmp_path), "--notify"]) == 0  # first snapshot: no changes
     assert sent == []
 
     state["items"] = [_trend("Topic One"), _trend("Topic Two")]
-    assert tm.main(["--bot-dir", str(tmp_path)]) == 0  # new topic -> notify
+    assert tm.main(["--bot-dir", str(tmp_path), "--notify"]) == 0  # new topic -> notify
     assert len(sent) == 1
 
 
@@ -202,4 +202,4 @@ def test_main_send_failure_returns_one(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tm, "send_telegram", boom)
 
-    assert tm.main(["--bot-dir", str(tmp_path), "--always"]) == 1
+    assert tm.main(["--bot-dir", str(tmp_path), "--always", "--notify"]) == 1

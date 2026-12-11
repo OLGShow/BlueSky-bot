@@ -13,7 +13,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
-from typing import Any, List, Dict, Optional, Set, Tuple, Callable
+from typing import Any, List, Dict, Optional, Set, Tuple, Callable, Mapping
 import aiohttp
 import feedparser
 from atproto import AsyncClient, models
@@ -933,33 +933,62 @@ class AutonomousBlueskyBotV2:
                 self.engagement_optimizer.generate_viral_post_prompts
             ),
             pick_trending_theme=self.trending_tracker.pick_theme_for_posts,
+            trending_context=self._pick_trending_context,
         )
+
+    async def _fetch_trend_feed(self, feed_uri: str, *, limit: int = 5) -> Any:
+        """Fetch one official «Актуальные» trend feed (client, then public API)."""
+        client = self.bluesky_client
+        try:
+            return await client.app.bsky.feed.get_feed(
+                {"feed": feed_uri, "limit": limit}
+            )
+        except TypeError:
+            return await client.app.bsky.feed.get_feed(feed=feed_uri, limit=limit)
+        except Exception:
+            # Public AppView fallback (same feed URIs as sidebar «Актуальные»)
+            await self._ensure_http_session()
+            assert self.http_session is not None
+            url = self.trending_tracker.feed_url(feed_uri, limit=limit)
+            async with self.http_session.get(url) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
+    async def _pick_trending_context(self) -> Dict[str, Any]:
+        """Live trend label + recent posts from its feed for grounded posts."""
+        items = await self.trending_tracker.get_filtered_trends()
+        if not items:
+            return {}
+        item = random.choice(items)
+        posts: List[str] = []
+        if item.feed_uri:
+            try:
+                page = await self._fetch_trend_feed(item.feed_uri, limit=5)
+            except Exception as exc:
+                logger.debug("trend context fetch failed for %r: %s", item.label, exc)
+                page = None
+            feed_items = list(getattr(page, "feed", None) or [])
+            if isinstance(page, Mapping):
+                feed_items = list(page.get("feed") or [])
+            for entry in feed_items:
+                post = getattr(entry, "post", None)
+                if post is None and isinstance(entry, Mapping):
+                    post = entry.get("post")
+                record = getattr(post, "record", None)
+                if record is None and isinstance(post, Mapping):
+                    record = post.get("record")
+                text = getattr(record, "text", None)
+                if text is None and isinstance(record, Mapping):
+                    text = record.get("text")
+                if text:
+                    posts.append(" ".join(str(text).split())[:220])
+        return {"theme": item.label, "posts": posts[:5]}
 
     def _build_trends_engagement_ports(self) -> TrendsEngagementPorts:
         """Composition-root wiring for official trend-feed likes."""
-
-        async def _fetch_feed(feed_uri: str, *, limit: int = 5) -> Any:
-            client = self.bluesky_client
-            try:
-                return await client.app.bsky.feed.get_feed(
-                    {"feed": feed_uri, "limit": limit}
-                )
-            except TypeError:
-                return await client.app.bsky.feed.get_feed(
-                    feed=feed_uri, limit=limit
-                )
-            except Exception:
-                # Public AppView fallback (same feed URIs as sidebar «Актуальные»)
-                await self._ensure_http_session()
-                assert self.http_session is not None
-                url = self.trending_tracker.feed_url(feed_uri, limit=limit)
-                async with self.http_session.get(url) as resp:
-                    resp.raise_for_status()
-                    return await resp.json()
-
         return TrendsEngagementPorts(
             tracker=self.trending_tracker,
-            feed=TrendsCallableFeedPage(_fetch_feed),
+            feed=TrendsCallableFeedPage(self._fetch_trend_feed),
             relevance=TrendsCallableRelevance(self.calculate_relevance),
             like=self.engagement_service.like,
             get_my_did=lambda: getattr(

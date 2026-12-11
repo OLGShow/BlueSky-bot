@@ -24,7 +24,6 @@ The report day defaults to **yesterday UTC**. `--dry-run` writes `reports/daily_
 | Health | `reports/health_*.json` |
 | Spend | `llm_spend.json` |
 | Learning | `learning_guard_state.json`, `learning_state.json` |
-| Trends | `reports/trends_latest.json` |
 
 A missing or broken source renders as "н/д" / an omitted line; it never fails the report.
 

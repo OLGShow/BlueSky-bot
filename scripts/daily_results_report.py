@@ -46,7 +46,6 @@ _SECTION_PRIORITY = {
     "actions": 20,
     "spend": 30,
     "insights": 40,
-    "trends": 45,
     "health": 50,
     "content": 60,
     "audience": 70,
@@ -314,22 +313,6 @@ def collect_learning(bot_dir: Path) -> dict[str, Any]:
     }
 
 
-def collect_trends(bot_dir: Path) -> dict[str, Any]:
-    """Latest «Актуальное» snapshot written by trends_monitor (optional)."""
-    data = _load_json(bot_dir / "reports" / "trends_latest.json", {}) or {}
-    items = data.get("items") or []
-    changes = data.get("changes") or {}
-    return {
-        "topics": [
-            str(item.get("display_name"))
-            for item in items[:5]
-            if isinstance(item, Mapping) and item.get("display_name")
-        ],
-        "new": [str(name) for name in (changes.get("new") or [])][:5],
-        "updated": data.get("ts"),
-    }
-
-
 def collect_report(
     bot_dir: Path,
     day: date,
@@ -345,7 +328,6 @@ def collect_report(
         "health": collect_health(bot_dir, day),
         "spend": collect_spend(bot_dir, previous_spent),
         "learning": collect_learning(bot_dir),
-        "trends": collect_trends(bot_dir),
     }
     report["insights"] = build_insights(report)
     return report
@@ -423,7 +405,6 @@ def render_message(report: Mapping[str, Any], *, limit: int = TELEGRAM_TEXT_LIMI
     health = report.get("health") or {}
     spend = report.get("spend") or {}
     learning = report.get("learning") or {}
-    trends = report.get("trends") or {}
     insights = report.get("insights") or []
 
     sections: list[tuple[str, int, str]] = []
@@ -486,13 +467,6 @@ def render_message(report: Mapping[str, Any], *, limit: int = TELEGRAM_TEXT_LIMI
     if content.get("decision"):
         content_lines.append(f"• Решение: {html.escape(str(content['decision']))}")
     sections.append(("content", _SECTION_PRIORITY["content"], _section("📝 Контент (24ч)", content_lines)))
-
-    trend_lines = []
-    if trends.get("topics"):
-        trend_lines.append("• " + " · ".join(trends["topics"]))
-    if trends.get("new"):
-        trend_lines.append("🆕 " + ", ".join(trends["new"]))
-    sections.append(("trends", _SECTION_PRIORITY["trends"], _section("🔥 Актуальное", trend_lines)))
 
     action_lines = []
     if actions:

@@ -32,6 +32,7 @@
 | W5.1. Конфиги | ✅ задеплоено | `/etc/bot_config.json` удалён как ложный SoT (бэкап на хосте), `build-deb.sh`/`conffiles` поправлены, `docs/ops/configuration.md` |
 | W5.3. Мониторинг | ✅ задеплоено | `scripts/prod_health_check.sh` + `app/health_report.py` (9 проверок), `docs/ops/monitoring.md`, пороги heartbeat 120/240 мин, локальное/UTC время разбирается корректно |
 | W6. Ежедневный отчёт «Результаты» | ✅ 08.12 | `2074f63`: `scripts/daily_results_report.py` + 14 тестов, `docs/ops/daily_results.md`; доставка в Telegram DM, cron 09:00, тестовое сообщение 739 |
+| W7. Тренды «Актуальное» | ✅ 11.12 | live `getTrends` проверен (15 тем); вовлечение по тренд-лентам включено; `scripts/trends_monitor.py` каждые 2 часа молча (история в `reports/trends_history.jsonl`); trending-посты заземлены постами из ленты темы |
 
 **Что писалось сабагентами и потребовало исправлений:** B отчитался о несуществующем коммите, D первая попытка пустая, C и B-fix не добавили тесты/ошиблись с timezone. Все отчёты проверялись независимо.
 
